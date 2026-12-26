@@ -1,6 +1,9 @@
 package io.github.marukon.fuckcolorosphotopicker.ui
 
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -21,6 +24,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
@@ -52,6 +56,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             var serviceConnected by remember { mutableStateOf(PickerApp.isServiceConnected()) }
             var config by remember { mutableStateOf(ConfigManager.loadFromApp(this)) }
+            var iconHidden by remember { mutableStateOf(isLauncherIconHidden(this)) }
 
             DisposableEffect(Unit) {
                 val observer: (XposedService?) -> Unit = { service ->
@@ -69,6 +74,7 @@ class MainActivity : ComponentActivity() {
                     serviceConnected = serviceConnected,
                     isSelfHooked = ConfigManager.isSelfHooked(),
                     config = config,
+                    iconHidden = iconHidden,
                     onConfigChange = { next ->
                         config = next
                         val synced = ConfigManager.saveFromApp(this, next)
@@ -76,6 +82,16 @@ class MainActivity : ComponentActivity() {
                             "已通过 LSPosed API 102 远程配置保存"
                         } else {
                             "未连接到 LSPosed 服务，已暂存本地"
+                        }
+                        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                    },
+                    onToggleHideIcon = { hidden ->
+                        setLauncherIconHidden(this, hidden)
+                        iconHidden = hidden
+                        val msg = if (hidden) {
+                            "已隐藏桌面图标（仍可从 LSPosed 管理器打开）"
+                        } else {
+                            "已恢复桌面图标"
                         }
                         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                     },
@@ -101,6 +117,30 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    companion object {
+        private const val LAUNCHER_ALIAS = "io.github.marukon.fuckcolorosphotopicker.ui.LauncherAlias"
+
+        private fun isLauncherIconHidden(context: Context): Boolean {
+            val component = ComponentName(context, LAUNCHER_ALIAS)
+            val state = context.packageManager.getComponentEnabledSetting(component)
+            return state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+        }
+
+        private fun setLauncherIconHidden(context: Context, hidden: Boolean) {
+            val component = ComponentName(context, LAUNCHER_ALIAS)
+            val newState = if (hidden) {
+                PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+            } else {
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+            }
+            context.packageManager.setComponentEnabledSetting(
+                component,
+                newState,
+                PackageManager.DONT_KILL_APP
+            )
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -109,7 +149,9 @@ private fun MainScreen(
     serviceConnected: Boolean,
     isSelfHooked: Boolean,
     config: PickerConfig,
+    iconHidden: Boolean,
     onConfigChange: (PickerConfig) -> Unit,
+    onToggleHideIcon: (Boolean) -> Unit,
     onTestPickImages: () -> Unit,
     onTestGetContent: () -> Unit
 ) {
@@ -151,74 +193,82 @@ private fun MainScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "无需任何额外权限、零后台。只需在 LSPosed 中勾选「照片和视频 (com.android.photopicker)」与本模块。",
+                        text = "零后台、无需额外权限。在 LSPosed 勾选「照片和视频 (com.android.photopicker)」与本模块即可。",
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
             }
 
-            Text("重定向模式", style = MaterialTheme.typography.titleSmall)
-
-            PickerMode.entries.forEach { mode ->
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            onConfigChange(config.copy(mode = mode.name))
-                        }
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(
-                            selected = config.resolvedMode() == mode,
-                            onClick = {
-                                onConfigChange(config.copy(mode = mode.name))
-                            }
-                        )
-                        Column(modifier = Modifier.padding(start = 8.dp)) {
-                            Text(mode.label, style = MaterialTheme.typography.bodyLarge)
-                            Text(mode.description, style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                }
-            }
+            SectionTitle("重定向模式")
 
             Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("同时拦截 ACTION_GET_CONTENT (图片)", modifier = Modifier.weight(1f))
-                        Switch(
-                            checked = config.interceptLegacyGetContent,
-                            onCheckedChange = { checked ->
-                                onConfigChange(config.copy(interceptLegacyGetContent = checked))
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    PickerMode.entries.forEachIndexed { index, mode ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onConfigChange(config.copy(mode = mode.name)) }
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = config.resolvedMode() == mode,
+                                onClick = { onConfigChange(config.copy(mode = mode.name)) }
+                            )
+                            Column(modifier = Modifier.padding(start = 8.dp)) {
+                                Text(mode.label, style = MaterialTheme.typography.bodyLarge)
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = mode.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("同时拦截 ACTION_PICK (图片)", modifier = Modifier.weight(1f))
-                        Switch(
-                            checked = config.interceptActionPick,
-                            onCheckedChange = { checked ->
-                                onConfigChange(config.copy(interceptActionPick = checked))
-                            }
-                        )
+                        }
+                        if (index < PickerMode.entries.lastIndex) {
+                            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                        }
                     }
                 }
             }
 
-            Text("快捷测试", style = MaterialTheme.typography.titleSmall)
+            SectionTitle("扩展拦截")
+
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    SettingSwitchRow(
+                        title = "拦截传统内容选择",
+                        subtitle = "接管 ACTION_GET_CONTENT（仅图片/视频，不影响文档选择）",
+                        checked = config.interceptLegacyGetContent,
+                        onCheckedChange = { checked ->
+                            onConfigChange(config.copy(interceptLegacyGetContent = checked))
+                        }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                    SettingSwitchRow(
+                        title = "拦截旧版图库选择",
+                        subtitle = "接管 ACTION_PICK（部分老 App 使用；遇到异常可关闭）",
+                        checked = config.interceptActionPick,
+                        onCheckedChange = { checked ->
+                            onConfigChange(config.copy(interceptActionPick = checked))
+                        }
+                    )
+                }
+            }
+
+            SectionTitle("外观与入口")
+
+            Card(modifier = Modifier.fillMaxWidth()) {
+                SettingSwitchRow(
+                    title = "隐藏桌面图标",
+                    subtitle = "隐藏后仍可在 LSPosed 管理器或应用信息中打开设置",
+                    checked = iconHidden,
+                    onCheckedChange = onToggleHideIcon
+                )
+            }
+
+            SectionTitle("快捷测试")
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -233,5 +283,46 @@ private fun MainScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
         }
+    }
+}
+
+@Composable
+private fun SectionTitle(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = 4.dp, top = 4.dp)
+    )
+}
+
+@Composable
+private fun SettingSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, style = MaterialTheme.typography.bodyLarge)
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange
+        )
     }
 }

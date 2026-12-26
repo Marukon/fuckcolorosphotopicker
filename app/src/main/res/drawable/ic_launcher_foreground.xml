@@ -1,0 +1,44 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Back photo card (tilted effect) -->
+    <path
+        android:fillColor="#BFDBFE"
+        android:fillAlpha="0.9"
+        android:pathData="M34,30L70,24C72.2,23.6 74.3,25.1 74.7,27.3L79.7,57.3C80.1,59.5 78.6,61.6 76.4,62L40.4,68C38.2,68.4 36.1,66.9 35.7,64.7L30.7,34.7C30.3,32.5 31.8,30.4 34,30Z" />
+
+    <!-- Front photo card -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M30,36L68,36C71.3,36 74,38.7 74,42L74,70C74,73.3 71.3,76 68,76L30,76C26.7,76 24,73.3 24,70L24,42C24,38.7 26.7,36 30,36Z" />
+
+    <!-- Inner sky area -->
+    <path
+        android:fillColor="#DBEAFE"
+        android:pathData="M30,41L68,41C68.6,41 69,41.4 69,42L69,65L29,65L29,42C29,41.4 29.4,41 30,41Z" />
+
+    <!-- Sun -->
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M39,47.5m-4,0a4,4 0 1,0 8,0a4,4 0 1,0 -8,0" />
+
+    <!-- Mountains inside photo -->
+    <path
+        android:fillColor="#2563EB"
+        android:pathData="M29,65L42,52L52,61L59,54L69,65Z" />
+
+    <!-- Swap / redirect circular badge -->
+    <path
+        android:fillColor="#0F172A"
+        android:pathData="M71,69m-14,0a14,14 0 1,0 28,0a14,14 0 1,0 -28,0" />
+    <path
+        android:fillColor="#10B981"
+        android:pathData="M71,69m-12,0a12,12 0 1,0 24,0a12,12 0 1,0 -24,0" />
+
+    <!-- Swap arrows inside badge -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M74.5,63.5L78.5,67L74.5,70.5L74.5,68L65.5,68L65.5,66L74.5,66ZM67.5,74.5L63.5,71L67.5,67.5L67.5,70L76.5,70L76.5,72L67.5,72Z" />
+</vector>

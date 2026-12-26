@@ -104,14 +104,22 @@ class PhotoPickerHookEntry : XposedModule() {
 
                     if (target != null && !activity.isFinishing) {
                         try {
-                            target.addFlags(Intent.FLAG_ACTIVITY_FORWARD_RESULT)
-                            target.removeFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            activity.startActivity(target)
-                            activity.finish()
-                            HookLogger.i(
-                                "[photopicker] forwarded -> component=${target.component}, " +
-                                    "action=${target.action}, type=${target.type}"
-                            )
+                            val resolved = target.resolveActivity(activity.packageManager)
+                            if (resolved == null) {
+                                HookLogger.i(
+                                    "[photopicker] target not found, fallback to default picker: " +
+                                        "component=${target.component}, action=${target.action}"
+                                )
+                            } else {
+                                target.addFlags(Intent.FLAG_ACTIVITY_FORWARD_RESULT)
+                                target.removeFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                activity.startActivity(target)
+                                activity.finish()
+                                HookLogger.i(
+                                    "[photopicker] forwarded -> component=${target.component}, " +
+                                        "action=${target.action}, type=${target.type}"
+                                )
+                            }
                         } catch (t: Throwable) {
                             HookLogger.e("[photopicker] failed to forward intent", t)
                         }

@@ -20,8 +20,8 @@ android {
         applicationId = fullPkg
         minSdk = 30
         targetSdk = 35
-        versionCode = 102
-        versionName = "0.2.0"
+        versionCode = 103
+        versionName = "0.2.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
