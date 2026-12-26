@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">FuckColorOSPhotoPicker</string>
+    <string name="xposed_description">Redirect ColorOS 17 photo picker intents to Android native photo picker, Google Photos, or chooser dialog.</string>
+</resources>
