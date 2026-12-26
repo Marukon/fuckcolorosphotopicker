@@ -1,14 +1,17 @@
 package io.github.marukon.fuckcolorosphotopicker.hook
 
+import android.app.Activity
 import android.app.Instrumentation
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
-import io.github.libxposed.api.XposedModuleInterface.SystemServerStartingParam
 import io.github.marukon.fuckcolorosphotopicker.data.ConfigManager
+import io.github.marukon.fuckcolorosphotopicker.data.PickerConfig
 import io.github.marukon.fuckcolorosphotopicker.data.PickerMode
 
 class PhotoPickerHookEntry : XposedModule() {
@@ -16,30 +19,29 @@ class PhotoPickerHookEntry : XposedModule() {
     override fun onModuleLoaded(param: ModuleLoadedParam) {
         super.onModuleLoaded(param)
         HookLogger.init(this)
-        HookLogger.i("onModuleLoaded: process=${param.processName}, isSystemServer=${param.isSystemServer}")
-    }
-
-    override fun onSystemServerStarting(param: SystemServerStartingParam) {
-        super.onSystemServerStarting(param)
-        HookLogger.init(this)
-        HookLogger.i("onSystemServerStarting: module loaded in system_server (diagnostic log mode)")
-        hookSystemServerDiagnostics(param.classLoader)
+        HookLogger.i("onModuleLoaded: process=${param.processName}")
     }
 
     override fun onPackageReady(param: PackageReadyParam) {
         super.onPackageReady(param)
         HookLogger.init(this)
 
-        if (param.packageName == "io.github.marukon.fuckcolorosphotopicker") {
-            hookSelfActiveFlag(param.classLoader)
+        when (param.packageName) {
+            "io.github.marukon.fuckcolorosphotopicker" -> {
+                hookSelfActiveFlag(param.classLoader)
+            }
+            ConfigManager.COLOROS_PHOTOPICKER_PKG -> {
+                hookColorOSPhotopicker(param.classLoader)
+            }
+            "android", "system" -> {
+                // Zero-risk: no system_server hooks required because com.android.photopicker
+                // handles both ACTION_PICK_IMAGES and ACTION_GET_CONTENT directly.
+                HookLogger.i("Loaded in ${param.packageName} (no-op; hooking com.android.photopicker directly)")
+            }
+            else -> {
+                hookInstrumentationStartActivity(param.packageName)
+            }
         }
-
-        if (param.packageName == "android" || param.packageName == "system") {
-            hookSystemServerDiagnostics(param.classLoader)
-            return
-        }
-
-        hookInstrumentationStartActivity(param.packageName)
     }
 
     private fun hookSelfActiveFlag(classLoader: ClassLoader) {
@@ -59,6 +61,56 @@ class PhotoPickerHookEntry : XposedModule() {
         }
     }
 
+    /**
+     * Primary hook (zero background, zero bootloop risk, works for all apps):
+     * ColorOS 17 routes ACTION_PICK_IMAGES (priority 105) and ACTION_GET_CONTENT (alias priority 110)
+     * into com.android.photopicker.MainActivity. We forward the Intent with FLAG_ACTIVITY_FORWARD_RESULT
+     * to either the AOSP MediaProvider PhotoPicker or Google Photos ExternalPickerActivity or Chooser.
+     */
+    private fun hookColorOSPhotopicker(classLoader: ClassLoader) {
+        try {
+            val mainActivityClass = Class.forName(
+                "com.android.photopicker.MainActivity",
+                false,
+                classLoader
+            )
+            val onCreate = mainActivityClass.getDeclaredMethod("onCreate", Bundle::class.java)
+            hook(onCreate)
+                .setPriority(XposedInterface.PRIORITY_HIGHEST)
+                .intercept { chain ->
+                    val activity = chain.thisObject as Activity
+                    val incoming = activity.intent
+                    val config = ConfigManager.load(activity)
+                    val target = tryBuildRedirectIntent(incoming, config, "photopicker")
+
+                    val result = chain.proceed()
+
+                    if (target != null && !activity.isFinishing) {
+                        try {
+                            target.addFlags(Intent.FLAG_ACTIVITY_FORWARD_RESULT)
+                            // FLAG_ACTIVITY_FORWARD_RESULT cannot be combined with NEW_TASK
+                            target.removeFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            activity.startActivity(target)
+                            activity.finish()
+                            HookLogger.i(
+                                "[photopicker] forwarded -> component=${target.component}, " +
+                                    "action=${target.action}, type=${target.type}"
+                            )
+                        } catch (t: Throwable) {
+                            HookLogger.e("[photopicker] failed to forward intent", t)
+                        }
+                    }
+                    result
+                }
+            HookLogger.i("Hooked com.android.photopicker.MainActivity.onCreate successfully")
+        } catch (t: Throwable) {
+            HookLogger.e("Failed to hook com.android.photopicker.MainActivity", t)
+        }
+    }
+
+    /**
+     * Secondary fallback hook when user explicitly adds specific apps to LSPosed scope.
+     */
     private fun hookInstrumentationStartActivity(packageName: String) {
         try {
             val methods = Instrumentation::class.java.declaredMethods.filter {
@@ -75,10 +127,23 @@ class PhotoPickerHookEntry : XposedModule() {
                             if (intentIdx >= 0 && contextIdx >= 0) {
                                 val intent = args[intentIdx] as Intent
                                 val context = args[contextIdx] as Context
-                                handleOutgoingIntent(packageName, context, intent)
+                                val config = ConfigManager.load(context)
+                                val target = tryBuildRedirectIntent(intent, config, "app:$packageName")
+                                if (target != null) {
+                                    intent.action = target.action
+                                    intent.type = target.type
+                                    intent.component = target.component
+                                    intent.`package` = target.`package`
+                                    target.extras?.let { intent.putExtras(it) }
+                                    target.categories?.forEach { intent.addCategory(it) }
+                                    HookLogger.i(
+                                        "[app:$packageName] rewritten -> component=${intent.component}, " +
+                                            "action=${intent.action}, type=${intent.type}"
+                                    )
+                                }
                             }
                         } catch (t: Throwable) {
-                            HookLogger.e("Error inspecting execStartActivity in $packageName", t)
+                            HookLogger.e("Error in execStartActivity hook for $packageName", t)
                         }
                         chain.proceed()
                     }
@@ -89,100 +154,76 @@ class PhotoPickerHookEntry : XposedModule() {
         }
     }
 
-    private fun hookSystemServerDiagnostics(classLoader: ClassLoader) {
-        val candidates = listOf(
-            "com.android.server.wm.ActivityStarter",
-            "com.android.server.pm.ResolveIntentHelper"
-        )
-        for (className in candidates) {
-            try {
-                val clazz = Class.forName(className, false, classLoader)
-                val methods = clazz.declaredMethods.filter {
-                    it.name.contains("resolveIntent", ignoreCase = true) ||
-                        it.name == "execute"
-                }
-                for (method in methods) {
-                    if (method.parameterTypes.none { it == Intent::class.java }) continue
-                    hook(method)
-                        .setPriority(XposedInterface.PRIORITY_DEFAULT)
-                        .intercept { chain ->
-                            val intent = chain.args.firstOrNull { it is Intent } as? Intent
-                            if (intent != null && (
-                                    intent.action == IntentRewriter.ACTION_PICK_IMAGES ||
-                                        intent.`package` == ConfigManager.COLOROS_GALLERY_PKG ||
-                                        intent.component?.packageName == ConfigManager.COLOROS_GALLERY_PKG
-                                    )
-                            ) {
-                                HookLogger.i(
-                                    "[system_server] $className.${method.name}: " +
-                                        "action=${intent.action}, type=${intent.type}, " +
-                                        "pkg=${intent.`package`}, component=${intent.component}"
-                                )
-                            }
-                            chain.proceed()
-                        }
-                }
-                HookLogger.i("Hooked diagnostics on $className (${methods.size} candidates)")
-            } catch (t: Throwable) {
-                HookLogger.i("Skipped diagnostic class $className: ${t.message}")
-            }
-        }
-    }
+    private fun tryBuildRedirectIntent(
+        incoming: Intent?,
+        config: PickerConfig,
+        sourceTag: String
+    ): Intent? {
+        if (incoming == null) return null
+        val action = incoming.action
+        val mime = incoming.type
+        if (!IntentRewriter.shouldInterceptAction(action, mime, config)) return null
 
-    private fun handleOutgoingIntent(packageName: String, context: Context, intent: Intent) {
-        val config = ConfigManager.load(context)
-        val action = intent.action
-        val mime = intent.type
-        if (!IntentRewriter.shouldInterceptAction(action, mime, config)) return
-
-        val pickMax = if (intent.hasExtra(IntentRewriter.EXTRA_PICK_IMAGES_MAX)) {
-            intent.getIntExtra(IntentRewriter.EXTRA_PICK_IMAGES_MAX, 1)
+        val pickMax = if (incoming.hasExtra(IntentRewriter.EXTRA_PICK_IMAGES_MAX)) {
+            incoming.getIntExtra(IntentRewriter.EXTRA_PICK_IMAGES_MAX, 1)
         } else {
             null
         }
+        val allowMultiple = incoming.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false) ||
+            IntentRewriter.shouldAllowMultiple(pickMax)
 
         HookLogger.i(
-            "[app:$packageName] intercept candidate: mode=${config.resolvedMode()}, " +
-                "action=$action, type=$mime, pkg=${intent.`package`}, " +
-                "component=${intent.component}, pickMax=$pickMax"
+            "[$sourceTag] incoming: mode=${config.resolvedMode()}, action=$action, " +
+                "type=$mime, component=${incoming.component}, pickMax=$pickMax, allowMultiple=$allowMultiple"
         )
 
-        if (IntentRewriter.isDiagnosticOnly(config)) return
+        if (IntentRewriter.isDiagnosticOnly(config)) return null
 
         val normalizedMime = IntentRewriter.normalizeMimeType(mime)
-        when (config.resolvedMode()) {
-            PickerMode.LOG_ONLY -> return
-            PickerMode.GOOGLE_PHOTOS -> {
-                intent.action = IntentRewriter.ACTION_GET_CONTENT
-                intent.type = normalizedMime
-                intent.addCategory(Intent.CATEGORY_OPENABLE)
-                intent.component = null
-                intent.`package` = ConfigManager.GOOGLE_PHOTOS_PKG
-                if (IntentRewriter.shouldAllowMultiple(pickMax)) {
-                    intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                }
-                HookLogger.i("[app:$packageName] redirected -> Google Photos ($normalizedMime)")
-            }
+        return when (config.resolvedMode()) {
+            PickerMode.LOG_ONLY -> null
             PickerMode.AOSP_PICKER -> {
-                intent.component = null
-                intent.`package` = ConfigManager.AOSP_PICKER_PKG
-                HookLogger.i("[app:$packageName] redirected -> ${ConfigManager.AOSP_PICKER_PKG}")
+                val isGetContent = action == IntentRewriter.ACTION_GET_CONTENT
+                Intent(incoming).apply {
+                    component = ComponentName(
+                        ConfigManager.AOSP_MEDIA_MODULE_PKG,
+                        if (isGetContent) {
+                            ConfigManager.AOSP_GET_CONTENT_ACTIVITY_CLS
+                        } else {
+                            ConfigManager.AOSP_PICKER_ACTIVITY_CLS
+                        }
+                    )
+                    `package` = ConfigManager.AOSP_MEDIA_MODULE_PKG
+                    if (isGetContent && type.isNullOrBlank()) {
+                        type = normalizedMime
+                    }
+                }
+            }
+            PickerMode.GOOGLE_PHOTOS -> {
+                Intent(IntentRewriter.ACTION_GET_CONTENT).apply {
+                    type = normalizedMime
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    component = ComponentName(
+                        ConfigManager.GOOGLE_PHOTOS_PKG,
+                        ConfigManager.GOOGLE_PHOTOS_PICKER_CLS
+                    )
+                    if (allowMultiple) {
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    }
+                }
             }
             PickerMode.ASK_EVERY_TIME -> {
                 val inner = Intent(IntentRewriter.ACTION_GET_CONTENT).apply {
                     type = normalizedMime
                     addCategory(Intent.CATEGORY_OPENABLE)
-                    if (IntentRewriter.shouldAllowMultiple(pickMax)) {
+                    if (allowMultiple) {
                         putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                     }
                 }
-                intent.action = Intent.ACTION_CHOOSER
-                intent.type = null
-                intent.component = null
-                intent.`package` = null
-                intent.putExtra(Intent.EXTRA_INTENT, inner)
-                intent.putExtra(Intent.EXTRA_TITLE, "选择照片来源")
-                HookLogger.i("[app:$packageName] redirected -> Intent.ACTION_CHOOSER ($normalizedMime)")
+                Intent(Intent.ACTION_CHOOSER).apply {
+                    putExtra(Intent.EXTRA_INTENT, inner)
+                    putExtra(Intent.EXTRA_TITLE, "选择照片来源")
+                }
             }
         }
     }

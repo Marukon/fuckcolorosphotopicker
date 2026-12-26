@@ -129,7 +129,7 @@ private fun MainScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "提示：请先在 LSPosed 中勾选「系统框架 (android)」与目标 App。",
+                        text = "提示：只需在 LSPosed 中勾选「照片和视频 (com.android.photopicker)」与本模块（零后台、无需重启系统）。",
                         style = MaterialTheme.typography.bodySmall
                     )
                 }

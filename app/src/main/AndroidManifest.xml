@@ -9,6 +9,7 @@
     <queries>
         <package android:name="com.google.android.apps.photos" />
         <package android:name="com.android.photopicker" />
+        <package android:name="com.android.providers.media.module" />
         <package android:name="com.coloros.gallery3d" />
     </queries>
 
