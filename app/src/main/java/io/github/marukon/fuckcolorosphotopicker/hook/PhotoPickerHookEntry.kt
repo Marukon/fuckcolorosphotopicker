@@ -3,8 +3,8 @@ package io.github.marukon.fuckcolorosphotopicker.hook
 import android.app.Activity
 import android.app.Instrumentation
 import android.content.ComponentName
-import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.os.Bundle
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
@@ -16,15 +16,22 @@ import io.github.marukon.fuckcolorosphotopicker.data.PickerMode
 
 class PhotoPickerHookEntry : XposedModule() {
 
+    @Volatile
+    private var remotePrefs: SharedPreferences? = null
+
     override fun onModuleLoaded(param: ModuleLoadedParam) {
         super.onModuleLoaded(param)
         HookLogger.init(this)
-        HookLogger.i("onModuleLoaded: process=${param.processName}")
+        initRemotePrefs()
+        HookLogger.i("onModuleLoaded: process=${param.processName}, remotePrefs=${remotePrefs != null}")
     }
 
     override fun onPackageReady(param: PackageReadyParam) {
         super.onPackageReady(param)
         HookLogger.init(this)
+        if (remotePrefs == null) {
+            initRemotePrefs()
+        }
 
         when (param.packageName) {
             "io.github.marukon.fuckcolorosphotopicker" -> {
@@ -34,14 +41,25 @@ class PhotoPickerHookEntry : XposedModule() {
                 hookColorOSPhotopicker(param.classLoader)
             }
             "android", "system" -> {
-                // Zero-risk: no system_server hooks required because com.android.photopicker
-                // handles both ACTION_PICK_IMAGES and ACTION_GET_CONTENT directly.
                 HookLogger.i("Loaded in ${param.packageName} (no-op; hooking com.android.photopicker directly)")
             }
             else -> {
                 hookInstrumentationStartActivity(param.packageName)
             }
         }
+    }
+
+    private fun initRemotePrefs() {
+        try {
+            remotePrefs = getRemotePreferences(ConfigManager.REMOTE_PREFS_GROUP)
+        } catch (t: Throwable) {
+            HookLogger.e("getRemotePreferences unavailable in this process", t)
+            remotePrefs = null
+        }
+    }
+
+    private fun currentConfig(): PickerConfig {
+        return ConfigManager.readFromRemotePrefs(remotePrefs)
     }
 
     private fun hookSelfActiveFlag(classLoader: ClassLoader) {
@@ -62,10 +80,9 @@ class PhotoPickerHookEntry : XposedModule() {
     }
 
     /**
-     * Primary hook (zero background, zero bootloop risk, works for all apps):
+     * Primary hook (LibXposed API 102, zero background, zero bootloop risk):
      * ColorOS 17 routes ACTION_PICK_IMAGES (priority 105) and ACTION_GET_CONTENT (alias priority 110)
-     * into com.android.photopicker.MainActivity. We forward the Intent with FLAG_ACTIVITY_FORWARD_RESULT
-     * to either the AOSP MediaProvider PhotoPicker or Google Photos ExternalPickerActivity or Chooser.
+     * into com.android.photopicker.MainActivity. Forward with FLAG_ACTIVITY_FORWARD_RESULT.
      */
     private fun hookColorOSPhotopicker(classLoader: ClassLoader) {
         try {
@@ -80,7 +97,7 @@ class PhotoPickerHookEntry : XposedModule() {
                 .intercept { chain ->
                     val activity = chain.thisObject as Activity
                     val incoming = activity.intent
-                    val config = ConfigManager.load(activity)
+                    val config = currentConfig()
                     val target = tryBuildRedirectIntent(incoming, config, "photopicker")
 
                     val result = chain.proceed()
@@ -88,7 +105,6 @@ class PhotoPickerHookEntry : XposedModule() {
                     if (target != null && !activity.isFinishing) {
                         try {
                             target.addFlags(Intent.FLAG_ACTIVITY_FORWARD_RESULT)
-                            // FLAG_ACTIVITY_FORWARD_RESULT cannot be combined with NEW_TASK
                             target.removeFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             activity.startActivity(target)
                             activity.finish()
@@ -123,11 +139,9 @@ class PhotoPickerHookEntry : XposedModule() {
                         try {
                             val args = chain.args
                             val intentIdx = args.indexOfFirst { it is Intent }
-                            val contextIdx = args.indexOfFirst { it is Context }
-                            if (intentIdx >= 0 && contextIdx >= 0) {
+                            if (intentIdx >= 0) {
                                 val intent = args[intentIdx] as Intent
-                                val context = args[contextIdx] as Context
-                                val config = ConfigManager.load(context)
+                                val config = currentConfig()
                                 val target = tryBuildRedirectIntent(intent, config, "app:$packageName")
                                 if (target != null) {
                                     intent.action = target.action

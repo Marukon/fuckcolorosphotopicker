@@ -1,7 +1,8 @@
 package io.github.marukon.fuckcolorosphotopicker.data
 
 import android.content.Context
-import android.provider.Settings
+import android.content.SharedPreferences
+import io.github.marukon.fuckcolorosphotopicker.PickerApp
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -23,7 +24,8 @@ data class PickerConfig(
 }
 
 object ConfigManager {
-    const val SETTINGS_GLOBAL_KEY = "io_github_marukon_fuckcolorosphotopicker_config"
+    const val REMOTE_PREFS_GROUP = "config"
+    const val KEY_JSON = "config_json"
 
     const val GOOGLE_PHOTOS_PKG = "com.google.android.apps.photos"
     const val GOOGLE_PHOTOS_PICKER_CLS = "com.google.android.apps.photos.picker.external.ExternalPickerActivity"
@@ -35,48 +37,59 @@ object ConfigManager {
     const val AOSP_PICKER_ACTIVITY_CLS = "com.android.providers.media.photopicker.PhotoPickerActivity"
     const val AOSP_GET_CONTENT_ACTIVITY_CLS = "com.android.providers.media.photopicker.PhotoPickerGetContentActivity"
 
-    private const val PREFS_NAME = "picker_config"
-    private const val KEY_JSON = "config_json"
+    private const val LOCAL_PREFS_NAME = "picker_config_cache"
 
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
 
-    /** Hooked by LSPosed self-hook to return true when active. */
+    /** Hooked by LSPosed self-hook as secondary check in addition to XposedService connection. */
     @JvmStatic
     fun isSelfHooked(): Boolean = false
 
-    fun load(context: Context): PickerConfig {
-        val raw = readFromSettingsGlobal(context)
-            ?: context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    fun loadFromApp(context: Context): PickerConfig {
+        val remotePrefs = try {
+            PickerApp.getService()?.getRemotePreferences(REMOTE_PREFS_GROUP)
+        } catch (_: Throwable) {
+            null
+        }
+        val raw = remotePrefs?.getString(KEY_JSON, null)
+            ?: context.getSharedPreferences(LOCAL_PREFS_NAME, Context.MODE_PRIVATE)
                 .getString(KEY_JSON, null)
         return decode(raw)
     }
 
-    fun save(context: Context, config: PickerConfig): Boolean {
+    /**
+     * Saves config to LibXposed API 102 RemotePreferences (no WRITE_SECURE_SETTINGS needed).
+     * Returns true if synced to LSPosed remote preferences, false if only cached locally.
+     */
+    fun saveFromApp(context: Context, config: PickerConfig): Boolean {
         val encoded = json.encodeToString(PickerConfig.serializer(), config)
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        context.getSharedPreferences(LOCAL_PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_JSON, encoded)
             .apply()
-        return writeToSettingsGlobal(context, encoded)
-    }
 
-    fun readFromSettingsGlobal(context: Context): String? {
+        val service = PickerApp.getService() ?: return false
         return try {
-            Settings.Global.getString(context.contentResolver, SETTINGS_GLOBAL_KEY)
-        } catch (_: Throwable) {
-            null
-        }
-    }
-
-    private fun writeToSettingsGlobal(context: Context, value: String): Boolean {
-        return try {
-            Settings.Global.putString(context.contentResolver, SETTINGS_GLOBAL_KEY, value)
+            val remotePrefs = service.getRemotePreferences(REMOTE_PREFS_GROUP)
+            remotePrefs.edit()
+                .putString(KEY_JSON, encoded)
+                .commit()
         } catch (_: Throwable) {
             false
         }
+    }
+
+    fun readFromRemotePrefs(prefs: SharedPreferences?): PickerConfig {
+        if (prefs == null) return PickerConfig()
+        val raw = try {
+            prefs.getString(KEY_JSON, null)
+        } catch (_: Throwable) {
+            null
+        }
+        return decode(raw)
     }
 
     fun decode(raw: String?): PickerConfig {

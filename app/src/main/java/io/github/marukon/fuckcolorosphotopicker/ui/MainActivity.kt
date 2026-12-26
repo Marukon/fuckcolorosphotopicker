@@ -29,14 +29,16 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import io.github.libxposed.service.XposedService
+import io.github.marukon.fuckcolorosphotopicker.PickerApp
 import io.github.marukon.fuckcolorosphotopicker.data.ConfigManager
 import io.github.marukon.fuckcolorosphotopicker.data.PickerConfig
 import io.github.marukon.fuckcolorosphotopicker.data.PickerMode
@@ -45,21 +47,37 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        PickerApp.registerServiceListener()
 
         setContent {
+            var serviceConnected by remember { mutableStateOf(PickerApp.isServiceConnected()) }
+            var config by remember { mutableStateOf(ConfigManager.loadFromApp(this)) }
+
+            DisposableEffect(Unit) {
+                val observer: (XposedService?) -> Unit = { service ->
+                    serviceConnected = service != null
+                    if (service != null) {
+                        config = ConfigManager.loadFromApp(this@MainActivity)
+                    }
+                }
+                PickerApp.addServiceObserver(observer)
+                onDispose { PickerApp.removeServiceObserver(observer) }
+            }
+
             MaterialTheme {
                 MainScreen(
-                    isHooked = ConfigManager.isSelfHooked(),
-                    initialConfig = remember { ConfigManager.load(this) },
-                    onSave = { config ->
-                        val wroteGlobal = ConfigManager.save(this, config)
-                        val msg = if (wroteGlobal) {
-                            "配置已保存并同步到 Settings.Global"
+                    serviceConnected = serviceConnected,
+                    isSelfHooked = ConfigManager.isSelfHooked(),
+                    config = config,
+                    onConfigChange = { next ->
+                        config = next
+                        val synced = ConfigManager.saveFromApp(this, next)
+                        val msg = if (synced) {
+                            "已通过 LSPosed API 102 远程配置保存"
                         } else {
-                            "已本地保存；如需跨进程实时生效请授予 WRITE_SECURE_SETTINGS"
+                            "未连接到 LSPosed 服务，已暂存本地"
                         }
                         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-                        wroteGlobal
                     },
                     onTestPickImages = {
                         try {
@@ -88,14 +106,14 @@ class MainActivity : ComponentActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MainScreen(
-    isHooked: Boolean,
-    initialConfig: PickerConfig,
-    onSave: (PickerConfig) -> Boolean,
+    serviceConnected: Boolean,
+    isSelfHooked: Boolean,
+    config: PickerConfig,
+    onConfigChange: (PickerConfig) -> Unit,
     onTestPickImages: () -> Unit,
     onTestGetContent: () -> Unit
 ) {
-    var config by remember { mutableStateOf(initialConfig) }
-    var globalOk by remember { mutableStateOf<Boolean?>(null) }
+    val active = serviceConnected || isSelfHooked
 
     Scaffold(
         topBar = {
@@ -115,7 +133,7 @@ private fun MainScreen(
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(
-                    containerColor = if (isHooked) {
+                    containerColor = if (active) {
                         MaterialTheme.colorScheme.primaryContainer
                     } else {
                         MaterialTheme.colorScheme.errorContainer
@@ -124,12 +142,16 @@ private fun MainScreen(
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = if (isHooked) "模块状态：已激活 (LibXposed API 102)" else "模块状态：未激活",
+                        text = when {
+                            serviceConnected -> "LSPosed 服务：已连接 (RemotePreferences)"
+                            isSelfHooked -> "模块状态：已激活（正在连接 LSPosed 服务…）"
+                            else -> "LSPosed 服务：未连接"
+                        },
                         style = MaterialTheme.typography.titleMedium
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "提示：只需在 LSPosed 中勾选「照片和视频 (com.android.photopicker)」与本模块（零后台、无需重启系统）。",
+                        text = "无需任何额外权限、零后台。只需在 LSPosed 中勾选「照片和视频 (com.android.photopicker)」与本模块。",
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
@@ -142,9 +164,7 @@ private fun MainScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
-                            val next = config.copy(mode = mode.name)
-                            config = next
-                            globalOk = onSave(next)
+                            onConfigChange(config.copy(mode = mode.name))
                         }
                 ) {
                     Row(
@@ -156,9 +176,7 @@ private fun MainScreen(
                         RadioButton(
                             selected = config.resolvedMode() == mode,
                             onClick = {
-                                val next = config.copy(mode = mode.name)
-                                config = next
-                                globalOk = onSave(next)
+                                onConfigChange(config.copy(mode = mode.name))
                             }
                         )
                         Column(modifier = Modifier.padding(start = 8.dp)) {
@@ -180,9 +198,7 @@ private fun MainScreen(
                         Switch(
                             checked = config.interceptLegacyGetContent,
                             onCheckedChange = { checked ->
-                                val next = config.copy(interceptLegacyGetContent = checked)
-                                config = next
-                                globalOk = onSave(next)
+                                onConfigChange(config.copy(interceptLegacyGetContent = checked))
                             }
                         )
                     }
@@ -195,26 +211,8 @@ private fun MainScreen(
                         Switch(
                             checked = config.interceptActionPick,
                             onCheckedChange = { checked ->
-                                val next = config.copy(interceptActionPick = checked)
-                                config = next
-                                globalOk = onSave(next)
+                                onConfigChange(config.copy(interceptActionPick = checked))
                             }
-                        )
-                    }
-                }
-            }
-
-            if (globalOk == false) {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Text("跨进程同步需要授权：", style = MaterialTheme.typography.labelLarge)
-                        Text(
-                            text = "adb shell pm grant io.github.marukon.fuckcolorosphotopicker android.permission.WRITE_SECURE_SETTINGS",
-                            fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.bodySmall
                         )
                     }
                 }
