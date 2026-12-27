@@ -1,0 +1,3 @@
+<resources>
+    <style name="Theme.FuckColorOSPhotoPicker" parent="android:Theme.Material.NoActionBar" />
+</resources>

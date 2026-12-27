@@ -7,10 +7,10 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 enum class PickerMode(val label: String, val description: String) {
-    LOG_ONLY("仅记录日志", "不修改选图行为，仅在 LSPosed 日志中输出调用详情"),
-    AOSP_PICKER("Android 原生照片选择器", "转发到 com.android.providers.media.module 原生选择器"),
-    GOOGLE_PHOTOS("Google 相册", "转发到 Google Photos ExternalPickerActivity"),
-    ASK_EVERY_TIME("每次弹窗选择", "改写为 ACTION_GET_CONTENT 并弹出系统选择框")
+    GOOGLE_PHOTOS("Google 相册", "使用 Google 相册挑选本地与云端媒体"),
+    AOSP_PICKER("Android 原生选择器", "使用系统 MediaProvider 原生照片选择器"),
+    ASK_EVERY_TIME("每次弹窗选择", "弹出系统应用列表自由挑选图库"),
+    LOG_ONLY("仅记录日志", "不重定向，仅输出调试日志")
 }
 
 @Serializable
@@ -44,7 +44,12 @@ object ConfigManager {
         encodeDefaults = true
     }
 
-    /** Hooked by LSPosed self-hook as secondary check in addition to XposedService connection. */
+    @Volatile
+    private var cachedRaw: String? = null
+
+    @Volatile
+    private var cachedConfig: PickerConfig = PickerConfig()
+
     @JvmStatic
     fun isSelfHooked(): Boolean = false
 
@@ -60,10 +65,6 @@ object ConfigManager {
         return decode(raw)
     }
 
-    /**
-     * Saves config to LibXposed API 102 RemotePreferences (no WRITE_SECURE_SETTINGS needed).
-     * Returns true if synced to LSPosed remote preferences, false if only cached locally.
-     */
     fun saveFromApp(context: Context, config: PickerConfig): Boolean {
         val encoded = json.encodeToString(PickerConfig.serializer(), config)
         context.getSharedPreferences(LOCAL_PREFS_NAME, Context.MODE_PRIVATE)
@@ -89,7 +90,13 @@ object ConfigManager {
         } catch (_: Throwable) {
             null
         }
-        return decode(raw)
+        if (raw == cachedRaw) {
+            return cachedConfig
+        }
+        val parsed = decode(raw)
+        cachedRaw = raw
+        cachedConfig = parsed
+        return parsed
     }
 
     fun decode(raw: String?): PickerConfig {
