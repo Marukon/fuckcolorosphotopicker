@@ -316,40 +316,45 @@ class PhotoPickerHookEntry : XposedModule() {
     private fun hookInstrumentationStartActivity(packageName: String) {
         try {
             val methods = Instrumentation::class.java.declaredMethods.filter {
-                it.name == "execStartActivity" && it.parameterTypes.any { p -> p == Intent::class.java }
+                it.name == "execStartActivity"
             }
+            var hookedCount = 0
             for (method in methods) {
+                val indices = resolveExecStartActivityParamIndices(method.parameterTypes) ?: continue
+                val intentIdx = indices.intentIdx
+                val contextIdx = indices.contextIdx
                 method.isAccessible = true
                 hook(method)
                     .setPriority(XposedInterface.PRIORITY_DEFAULT)
                     .intercept { chain ->
                         try {
                             val args = chain.args
-                            val intentIdx = args.indexOfFirst { it is Intent }
-                            val contextIdx = args.indexOfFirst { it is Context }
-                            if (intentIdx >= 0 && contextIdx >= 0) {
-                                val intent = args[intentIdx] as Intent
-                                val context = args[contextIdx] as Context
-                                val config = currentConfig()
-                                val target = tryBuildPhotoRedirectIntent(
-                                    incoming = intent,
-                                    config = config,
-                                    callerPackage = packageName,
-                                    pm = context.packageManager,
-                                    sourceTag = "app:$packageName"
-                                ) ?: tryBuildFileRedirectIntent(
-                                    incoming = intent,
-                                    config = config,
-                                    callerPackage = packageName,
-                                    pm = context.packageManager,
-                                    sourceTag = "app:$packageName"
-                                )
-                                if (target != null) {
-                                    applyIntentRewrite(intent, target)
-                                    HookLogger.i(
-                                        "[app:$packageName] rewritten -> component=${intent.component}, " +
-                                            "action=${intent.action}, type=${intent.type}"
+                            val intent = args.getOrNull(intentIdx) as? Intent
+                            if (intent != null && IntentRewriter.isAnyCandidateAction(intent.action)) {
+                                val context = args.getOrNull(contextIdx) as? Context
+                                if (context != null) {
+                                    val config = currentConfig()
+                                    val pm = context.packageManager
+                                    val target = tryBuildPhotoRedirectIntent(
+                                        incoming = intent,
+                                        config = config,
+                                        callerPackage = packageName,
+                                        pm = pm,
+                                        sourceTag = "app:$packageName"
+                                    ) ?: tryBuildFileRedirectIntent(
+                                        incoming = intent,
+                                        config = config,
+                                        callerPackage = packageName,
+                                        pm = pm,
+                                        sourceTag = "app:$packageName"
                                     )
+                                    if (target != null) {
+                                        applyIntentRewrite(intent, target)
+                                        HookLogger.i(
+                                            "[app:$packageName] rewritten -> component=${intent.component}, " +
+                                                "action=${intent.action}, type=${intent.type}"
+                                        )
+                                    }
                                 }
                             }
                         } catch (t: Throwable) {
@@ -357,8 +362,9 @@ class PhotoPickerHookEntry : XposedModule() {
                         }
                         chain.proceed()
                     }
+                hookedCount++
             }
-            HookLogger.i("Hooked ${methods.size} execStartActivity overloads in $packageName")
+            HookLogger.i("Hooked $hookedCount execStartActivity overloads in $packageName")
         } catch (t: Throwable) {
             HookLogger.e("Failed to hook Instrumentation in $packageName", t)
         }
@@ -398,8 +404,12 @@ class PhotoPickerHookEntry : XposedModule() {
         sourceTag: String
     ): Intent? {
         if (incoming == null) return null
-        val bypass = incoming.getBooleanExtra(IntentRewriter.EXTRA_BYPASS, false)
         val action = incoming.action
+        if (!IntentRewriter.isActionEnabledByConfig(action, config)) {
+            return null
+        }
+        val bypass = incoming.getBooleanExtra(IntentRewriter.EXTRA_BYPASS, false)
+        if (bypass) return null
         val mime = incoming.type
         val extraMimes = incoming.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)
         if (!IntentRewriter.shouldInterceptAction(action, mime, config, extraMimes, bypass)) {
@@ -452,13 +462,14 @@ class PhotoPickerHookEntry : XposedModule() {
         sourceTag: String
     ): Intent? {
         if (incoming == null) return null
-        val bypass = incoming.getBooleanExtra(IntentRewriter.EXTRA_BYPASS, false)
         val action = incoming.action
-        val mime = incoming.type
-        val extraMimes = incoming.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)
-        if (!IntentRewriter.shouldInterceptFilePicker(action, config, bypass)) {
+        if (!IntentRewriter.shouldInterceptFilePicker(action, config, bypass = false)) {
             return null
         }
+        val bypass = incoming.getBooleanExtra(IntentRewriter.EXTRA_BYPASS, false)
+        if (bypass) return null
+        val mime = incoming.type
+        val extraMimes = incoming.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)
 
         if (config.debugLog) {
             HookLogger.i(
@@ -653,4 +664,18 @@ class PhotoPickerHookEntry : XposedModule() {
             putExtra(Intent.EXTRA_TITLE, "选择照片来源")
         }
     }
+}
+
+internal data class ExecStartActivityParamIndices(
+    val intentIdx: Int,
+    val contextIdx: Int
+)
+
+internal fun resolveExecStartActivityParamIndices(
+    parameterTypes: Array<Class<*>>
+): ExecStartActivityParamIndices? {
+    val intentIdx = parameterTypes.indexOfFirst { Intent::class.java.isAssignableFrom(it) }
+    val contextIdx = parameterTypes.indexOfFirst { Context::class.java.isAssignableFrom(it) }
+    if (intentIdx < 0 || contextIdx < 0) return null
+    return ExecStartActivityParamIndices(intentIdx = intentIdx, contextIdx = contextIdx)
 }

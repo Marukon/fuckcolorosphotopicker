@@ -139,12 +139,6 @@ object IntentRewriter {
     )
 
     private val MEDIA_BOTH = arrayOf("image/*", "video/*")
-    private val FILE_PICKER_ACTIONS = setOf(
-        ACTION_OPEN_DOCUMENT,
-        ACTION_OPEN_DOCUMENT_TREE,
-        ACTION_CREATE_DOCUMENT,
-        ACTION_GET_CONTENT
-    )
 
     private val INTERMEDIATE_PACKAGES = setOf(
         "com.android.photopicker",
@@ -173,6 +167,31 @@ object IntentRewriter {
         return isMediaMime(mimeType)
     }
 
+    fun isCandidateAction(action: String?): Boolean = when (action) {
+        ACTION_PICK_IMAGES,
+        ACTION_GET_CONTENT,
+        ACTION_PICK -> true
+        else -> false
+    }
+
+    fun isFilePickerAction(action: String?): Boolean = when (action) {
+        ACTION_OPEN_DOCUMENT,
+        ACTION_OPEN_DOCUMENT_TREE,
+        ACTION_CREATE_DOCUMENT,
+        ACTION_GET_CONTENT -> true
+        else -> false
+    }
+
+    fun isAnyCandidateAction(action: String?): Boolean =
+        isCandidateAction(action) || isFilePickerAction(action)
+
+    fun isActionEnabledByConfig(action: String?, config: PickerConfig): Boolean = when (action) {
+        ACTION_PICK_IMAGES -> true
+        ACTION_GET_CONTENT -> config.interceptLegacyGetContent
+        ACTION_PICK -> config.interceptActionPick
+        else -> false
+    }
+
     fun shouldInterceptAction(
         action: String?,
         mimeType: String?,
@@ -180,18 +199,25 @@ object IntentRewriter {
         extraMimeTypes: Array<String>? = null,
         bypass: Boolean = false
     ): Boolean {
-        if (bypass || action.isNullOrBlank()) return false
+        if (bypass || !isActionEnabledByConfig(action, config)) return false
         if (action == ACTION_PICK_IMAGES) return true
-
-        val actionEnabled = (config.interceptLegacyGetContent && action == ACTION_GET_CONTENT) ||
-            (config.interceptActionPick && action == ACTION_PICK)
-        if (!actionEnabled) return false
 
         return isPureMediaRequest(mimeType, extraMimeTypes)
     }
 
-    fun isFilePickerAction(action: String?): Boolean {
-        return action != null && action in FILE_PICKER_ACTIONS
+    inline fun shouldInterceptPhotoIntentFastPath(
+        action: String?,
+        loadConfig: () -> PickerConfig,
+        readBypass: () -> Boolean,
+        readMimeType: () -> String?,
+        readExtraMimeTypes: () -> Array<String>?
+    ): Boolean {
+        if (!isCandidateAction(action)) return false
+        val config = loadConfig()
+        if (!isActionEnabledByConfig(action, config)) return false
+        if (readBypass()) return false
+        if (action == ACTION_PICK_IMAGES) return true
+        return isPureMediaRequest(readMimeType(), readExtraMimeTypes())
     }
 
     fun shouldInterceptFilePicker(
