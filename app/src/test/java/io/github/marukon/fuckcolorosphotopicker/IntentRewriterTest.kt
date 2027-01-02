@@ -1,5 +1,6 @@
 package io.github.marukon.fuckcolorosphotopicker
 
+import io.github.marukon.fuckcolorosphotopicker.data.ConfigManager
 import io.github.marukon.fuckcolorosphotopicker.data.FilePickerMode
 import io.github.marukon.fuckcolorosphotopicker.data.PickerConfig
 import io.github.marukon.fuckcolorosphotopicker.data.PickerMode
@@ -146,5 +147,141 @@ class IntentRewriterTest {
         assertTrue(IntentRewriter.shouldAllowMultiple(5))
         assertEquals("image/*", IntentRewriter.normalizeMimeType(null))
         assertEquals("video/*", IntentRewriter.normalizeMimeType("video/*"))
+    }
+
+    @Test
+    fun buildsAllowlistedAospPickerSpecForPickImagesAndDropsUnknownOrWrongTypedExtras() {
+        val mediaSpec = IntentRewriter.resolveMediaSpec(
+            action = IntentRewriter.ACTION_PICK_IMAGES,
+            mimeType = null,
+            extraMimeTypes = null
+        )
+        val spec = IntentRewriter.buildAospPickerSpec(
+            action = IntentRewriter.ACTION_PICK_IMAGES,
+            mediaSpec = mediaSpec,
+            allowMultiple = true,
+            localOnly = true,
+            incomingExtras = mapOf(
+                IntentRewriter.EXTRA_PICK_IMAGES_MAX to 5,
+                IntentRewriter.EXTRA_PICK_IMAGES_LAUNCH_TAB to 1,
+                IntentRewriter.EXTRA_PICK_IMAGES_ACCENT_COLOR to 0xFF1A73E8L,
+                IntentRewriter.EXTRA_PICK_IMAGES_IN_ORDER to true,
+                "com.evil.ARBITRARY_EXTRA" to "injected",
+                "android.intent.extra.STREAM" to "content://com.android.photopicker.private/secret"
+            )
+        )
+
+        assertEquals(IntentRewriter.ACTION_PICK_IMAGES, spec.action)
+        assertEquals("*/*", spec.mimeType)
+        assertTrue(spec.categories.isEmpty())
+        assertEquals(ConfigManager.AOSP_MEDIA_MODULE_PKG, spec.targetPackage)
+        assertEquals(ConfigManager.AOSP_PICKER_ACTIVITY_CLS, spec.targetClass)
+        assertNull(spec.dataUri)
+        assertFalse(spec.hasClipData)
+        assertFalse(spec.hasSelector)
+        assertEquals(0, spec.flags)
+
+        val extras = spec.allowlistedExtras()
+        assertArrayEquals(arrayOf("image/*", "video/*"), extras[IntentRewriter.EXTRA_MIME_TYPES] as Array<*>)
+        assertEquals(true, extras[IntentRewriter.EXTRA_ALLOW_MULTIPLE])
+        assertEquals(true, extras[IntentRewriter.EXTRA_LOCAL_ONLY])
+        assertEquals(5, extras[IntentRewriter.EXTRA_PICK_IMAGES_MAX])
+        assertEquals(1, extras[IntentRewriter.EXTRA_PICK_IMAGES_LAUNCH_TAB])
+        assertEquals(0xFF1A73E8L, extras[IntentRewriter.EXTRA_PICK_IMAGES_ACCENT_COLOR])
+        assertEquals(true, extras[IntentRewriter.EXTRA_PICK_IMAGES_IN_ORDER])
+        assertFalse(extras.containsKey("com.evil.ARBITRARY_EXTRA"))
+        assertFalse(extras.containsKey("android.intent.extra.STREAM"))
+
+        val wrongTyped = IntentRewriter.buildAospPickerSpec(
+            action = IntentRewriter.ACTION_PICK_IMAGES,
+            mediaSpec = mediaSpec,
+            allowMultiple = false,
+            localOnly = false,
+            incomingExtras = mapOf(
+                IntentRewriter.EXTRA_PICK_IMAGES_MAX to "5",
+                IntentRewriter.EXTRA_PICK_IMAGES_LAUNCH_TAB to true,
+                IntentRewriter.EXTRA_PICK_IMAGES_ACCENT_COLOR to 0x123456,
+                IntentRewriter.EXTRA_PICK_IMAGES_IN_ORDER to "true"
+            )
+        )
+        assertNull(wrongTyped.pickImagesMax)
+        assertNull(wrongTyped.pickImagesLaunchTab)
+        assertNull(wrongTyped.pickImagesAccentColor)
+        assertNull(wrongTyped.pickImagesInOrder)
+        assertEquals(setOf(IntentRewriter.EXTRA_MIME_TYPES), wrongTyped.allowlistedExtras().keys)
+    }
+
+    @Test
+    fun buildsAllowlistedAospPickerSpecForGetContentAndActionPick() {
+        val getContentMedia = IntentRewriter.resolveMediaSpec(
+            action = IntentRewriter.ACTION_GET_CONTENT,
+            mimeType = "*/*",
+            extraMimeTypes = arrayOf("image/*", "video/*")
+        )
+        val getContentSpec = IntentRewriter.buildAospPickerSpec(
+            action = IntentRewriter.ACTION_GET_CONTENT,
+            mediaSpec = getContentMedia,
+            allowMultiple = true,
+            localOnly = true,
+            incomingExtras = mapOf("untrusted" to "value")
+        )
+
+        assertEquals(IntentRewriter.ACTION_GET_CONTENT, getContentSpec.action)
+        assertEquals("*/*", getContentSpec.mimeType)
+        assertEquals(setOf(IntentRewriter.CATEGORY_OPENABLE), getContentSpec.categories)
+        assertEquals(ConfigManager.AOSP_MEDIA_MODULE_PKG, getContentSpec.targetPackage)
+        assertEquals(ConfigManager.AOSP_GET_CONTENT_ACTIVITY_CLS, getContentSpec.targetClass)
+        assertNull(getContentSpec.dataUri)
+        assertFalse(getContentSpec.hasClipData)
+        assertFalse(getContentSpec.hasSelector)
+        assertEquals(0, getContentSpec.flags)
+        assertFalse(getContentSpec.allowlistedExtras().containsKey("untrusted"))
+        assertEquals(true, getContentSpec.allowlistedExtras()[IntentRewriter.EXTRA_ALLOW_MULTIPLE])
+        assertEquals(true, getContentSpec.allowlistedExtras()[IntentRewriter.EXTRA_LOCAL_ONLY])
+
+        val pickMedia = IntentRewriter.resolveMediaSpec(
+            action = IntentRewriter.ACTION_PICK,
+            mimeType = "image/*",
+            extraMimeTypes = null
+        )
+        val pickSpec = IntentRewriter.buildAospPickerSpec(
+            action = IntentRewriter.ACTION_PICK,
+            mediaSpec = pickMedia,
+            allowMultiple = false,
+            localOnly = false,
+            incomingExtras = mapOf("untrusted" to 123)
+        )
+
+        assertEquals(IntentRewriter.ACTION_PICK_IMAGES, pickSpec.action)
+        assertEquals("image/*", pickSpec.mimeType)
+        assertTrue(pickSpec.categories.isEmpty())
+        assertEquals(ConfigManager.AOSP_PICKER_ACTIVITY_CLS, pickSpec.targetClass)
+        assertNull(pickSpec.dataUri)
+        assertFalse(pickSpec.hasClipData)
+        assertFalse(pickSpec.hasSelector)
+        assertEquals(0, pickSpec.flags)
+        assertTrue(pickSpec.allowlistedExtras().isEmpty())
+    }
+
+    @Test
+    fun stripsAllUriGrantFlagsAndSanitizesForwardFlags() {
+        val benignFlag = 0x00010000
+        val dangerous = benignFlag or
+            IntentRewriter.FLAG_ACTIVITY_NEW_TASK or
+            IntentRewriter.FLAG_GRANT_READ_URI_PERMISSION or
+            IntentRewriter.FLAG_GRANT_WRITE_URI_PERMISSION or
+            IntentRewriter.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+            IntentRewriter.FLAG_GRANT_PREFIX_URI_PERMISSION
+
+        val stripped = IntentRewriter.stripUriGrantFlags(dangerous)
+        assertEquals(0, stripped and IntentRewriter.URI_GRANT_FLAGS)
+        assertEquals(benignFlag, stripped and benignFlag)
+        assertEquals(IntentRewriter.FLAG_ACTIVITY_NEW_TASK, stripped and IntentRewriter.FLAG_ACTIVITY_NEW_TASK)
+
+        val forwarded = IntentRewriter.sanitizeForwardFlags(dangerous)
+        assertEquals(0, forwarded and IntentRewriter.URI_GRANT_FLAGS)
+        assertEquals(0, forwarded and IntentRewriter.FLAG_ACTIVITY_NEW_TASK)
+        assertEquals(IntentRewriter.FLAG_ACTIVITY_FORWARD_RESULT, forwarded and IntentRewriter.FLAG_ACTIVITY_FORWARD_RESULT)
+        assertEquals(benignFlag, forwarded and benignFlag)
     }
 }

@@ -1,5 +1,6 @@
 package io.github.marukon.fuckcolorosphotopicker.hook
 
+import io.github.marukon.fuckcolorosphotopicker.data.ConfigManager
 import io.github.marukon.fuckcolorosphotopicker.data.FilePickerMode
 import io.github.marukon.fuckcolorosphotopicker.data.PickerConfig
 import io.github.marukon.fuckcolorosphotopicker.data.PickerMode
@@ -21,6 +22,83 @@ data class ResolvedMediaSpec(
     }
 }
 
+data class AospPickerIntentSpec(
+    val action: String,
+    val mimeType: String,
+    val categories: Set<String>,
+    val targetPackage: String,
+    val targetClass: String,
+    val extraMimeTypes: Array<String>? = null,
+    val allowMultiple: Boolean = false,
+    val localOnly: Boolean = false,
+    val pickImagesMax: Int? = null,
+    val pickImagesLaunchTab: Int? = null,
+    val pickImagesAccentColor: Long? = null,
+    val pickImagesInOrder: Boolean? = null
+) {
+    val dataUri: String? = null
+    val hasClipData: Boolean = false
+    val hasSelector: Boolean = false
+    val flags: Int = 0
+
+    fun allowlistedExtras(): Map<String, Any> = buildMap {
+        if (extraMimeTypes != null) {
+            put(IntentRewriter.EXTRA_MIME_TYPES, extraMimeTypes)
+        }
+        if (allowMultiple) {
+            put(IntentRewriter.EXTRA_ALLOW_MULTIPLE, true)
+        }
+        if (localOnly) {
+            put(IntentRewriter.EXTRA_LOCAL_ONLY, true)
+        }
+        if (pickImagesMax != null) {
+            put(IntentRewriter.EXTRA_PICK_IMAGES_MAX, pickImagesMax)
+        }
+        if (pickImagesLaunchTab != null) {
+            put(IntentRewriter.EXTRA_PICK_IMAGES_LAUNCH_TAB, pickImagesLaunchTab)
+        }
+        if (pickImagesAccentColor != null) {
+            put(IntentRewriter.EXTRA_PICK_IMAGES_ACCENT_COLOR, pickImagesAccentColor)
+        }
+        if (pickImagesInOrder != null) {
+            put(IntentRewriter.EXTRA_PICK_IMAGES_IN_ORDER, pickImagesInOrder)
+        }
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is AospPickerIntentSpec) return false
+        return action == other.action &&
+            mimeType == other.mimeType &&
+            categories == other.categories &&
+            targetPackage == other.targetPackage &&
+            targetClass == other.targetClass &&
+            extraMimeTypes.contentEquals(other.extraMimeTypes) &&
+            allowMultiple == other.allowMultiple &&
+            localOnly == other.localOnly &&
+            pickImagesMax == other.pickImagesMax &&
+            pickImagesLaunchTab == other.pickImagesLaunchTab &&
+            pickImagesAccentColor == other.pickImagesAccentColor &&
+            pickImagesInOrder == other.pickImagesInOrder
+    }
+
+    override fun hashCode(): Int {
+        var result = action.hashCode()
+        result = 31 * result + mimeType.hashCode()
+        result = 31 * result + categories.hashCode()
+        result = 31 * result + targetPackage.hashCode()
+        result = 31 * result + targetClass.hashCode()
+        result = 31 * result + (extraMimeTypes?.contentHashCode() ?: 0)
+        result = 31 * result + allowMultiple.hashCode()
+        result = 31 * result + localOnly.hashCode()
+        result = 31 * result + (pickImagesMax ?: 0)
+        result = 31 * result + (pickImagesLaunchTab ?: 0)
+        result = 31 * result + (pickImagesAccentColor?.hashCode() ?: 0)
+        result = 31 * result + (pickImagesInOrder?.hashCode() ?: 0)
+        return result
+    }
+}
+
 object IntentRewriter {
     const val ACTION_PICK_IMAGES = "android.provider.action.PICK_IMAGES"
     const val ACTION_GET_CONTENT = "android.intent.action.GET_CONTENT"
@@ -29,8 +107,36 @@ object IntentRewriter {
     const val ACTION_OPEN_DOCUMENT_TREE = "android.intent.action.OPEN_DOCUMENT_TREE"
     const val ACTION_CREATE_DOCUMENT = "android.intent.action.CREATE_DOCUMENT"
 
+    const val CATEGORY_OPENABLE = "android.intent.category.OPENABLE"
+
+    const val EXTRA_MIME_TYPES = "android.intent.extra.MIME_TYPES"
+    const val EXTRA_ALLOW_MULTIPLE = "android.intent.extra.ALLOW_MULTIPLE"
+    const val EXTRA_LOCAL_ONLY = "android.intent.extra.LOCAL_ONLY"
     const val EXTRA_PICK_IMAGES_MAX = "android.provider.extra.PICK_IMAGES_MAX"
+    const val EXTRA_PICK_IMAGES_LAUNCH_TAB = "android.provider.extra.PICK_IMAGES_LAUNCH_TAB"
+    const val EXTRA_PICK_IMAGES_ACCENT_COLOR = "android.provider.extra.PICK_IMAGES_ACCENT_COLOR"
+    const val EXTRA_PICK_IMAGES_IN_ORDER = "android.provider.extra.PICK_IMAGES_IN_ORDER"
     const val EXTRA_BYPASS = "io.github.marukon.fuckcolorosphotopicker.BYPASS"
+
+    const val FLAG_GRANT_READ_URI_PERMISSION = 0x00000001
+    const val FLAG_GRANT_WRITE_URI_PERMISSION = 0x00000002
+    const val FLAG_GRANT_PERSISTABLE_URI_PERMISSION = 0x00000040
+    const val FLAG_GRANT_PREFIX_URI_PERMISSION = 0x00000080
+    const val FLAG_ACTIVITY_FORWARD_RESULT = 0x02000000
+    const val FLAG_ACTIVITY_NEW_TASK = 0x10000000
+
+    const val URI_GRANT_FLAGS =
+        FLAG_GRANT_READ_URI_PERMISSION or
+            FLAG_GRANT_WRITE_URI_PERMISSION or
+            FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+            FLAG_GRANT_PREFIX_URI_PERMISSION
+
+    val AOSP_PICKER_OPTION_EXTRA_KEYS = setOf(
+        EXTRA_PICK_IMAGES_MAX,
+        EXTRA_PICK_IMAGES_LAUNCH_TAB,
+        EXTRA_PICK_IMAGES_ACCENT_COLOR,
+        EXTRA_PICK_IMAGES_IN_ORDER
+    )
 
     private val MEDIA_BOTH = arrayOf("image/*", "video/*")
     private val FILE_PICKER_ACTIONS = setOf(
@@ -134,6 +240,56 @@ object IntentRewriter {
             return ResolvedMediaSpec(mimeType = mimeType, extraMimeTypes = null)
         }
         return ResolvedMediaSpec(mimeType = "image/*", extraMimeTypes = null)
+    }
+
+    fun buildAospPickerSpec(
+        action: String?,
+        mediaSpec: ResolvedMediaSpec,
+        allowMultiple: Boolean,
+        localOnly: Boolean = false,
+        incomingExtras: Map<String, Any?> = emptyMap()
+    ): AospPickerIntentSpec {
+        val isGetContent = action == ACTION_GET_CONTENT
+        val isPick = action == ACTION_PICK
+        val targetAction = when {
+            isGetContent -> ACTION_GET_CONTENT
+            isPick -> ACTION_PICK_IMAGES
+            else -> ACTION_PICK_IMAGES
+        }
+        val targetClass = if (isGetContent) {
+            ConfigManager.AOSP_GET_CONTENT_ACTIVITY_CLS
+        } else {
+            ConfigManager.AOSP_PICKER_ACTIVITY_CLS
+        }
+        val categories = if (isGetContent) {
+            setOf(CATEGORY_OPENABLE)
+        } else {
+            emptySet()
+        }
+
+        return AospPickerIntentSpec(
+            action = targetAction,
+            mimeType = mediaSpec.mimeType,
+            categories = categories,
+            targetPackage = ConfigManager.AOSP_MEDIA_MODULE_PKG,
+            targetClass = targetClass,
+            extraMimeTypes = mediaSpec.extraMimeTypes?.copyOf(),
+            allowMultiple = allowMultiple,
+            localOnly = localOnly,
+            pickImagesMax = incomingExtras[EXTRA_PICK_IMAGES_MAX] as? Int,
+            pickImagesLaunchTab = incomingExtras[EXTRA_PICK_IMAGES_LAUNCH_TAB] as? Int,
+            pickImagesAccentColor = incomingExtras[EXTRA_PICK_IMAGES_ACCENT_COLOR] as? Long,
+            pickImagesInOrder = incomingExtras[EXTRA_PICK_IMAGES_IN_ORDER] as? Boolean
+        )
+    }
+
+    fun stripUriGrantFlags(flags: Int): Int {
+        return flags and URI_GRANT_FLAGS.inv()
+    }
+
+    fun sanitizeForwardFlags(flags: Int): Int {
+        return (flags and (FLAG_ACTIVITY_NEW_TASK or URI_GRANT_FLAGS).inv()) or
+            FLAG_ACTIVITY_FORWARD_RESULT
     }
 
     fun isPhotoRedirectDisabled(config: PickerConfig, callerPackage: String? = null): Boolean {
