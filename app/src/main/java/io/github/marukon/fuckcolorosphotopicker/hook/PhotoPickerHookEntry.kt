@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.os.Build
 import android.os.Bundle
+import android.os.Parcelable
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam
@@ -301,6 +302,10 @@ class PhotoPickerHookEntry : XposedModule() {
             )
             check(target.selector == null) { "Refusing to forward Intent with non-null selector" }
             check(target.clipData == null) { "Refusing to forward Intent with non-null clipData" }
+            check(target.data == null) { "Refusing to forward Intent with non-null data" }
+            if (target.action == Intent.ACTION_CHOOSER) {
+                sanitizeChooserTargets(target)
+            }
             activity.startActivity(target)
             activity.finish()
             suppressTransition(activity)
@@ -310,6 +315,65 @@ class PhotoPickerHookEntry : XposedModule() {
             )
         } catch (t: Throwable) {
             HookLogger.e("[$sourceTag] failed to forward intent", t)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun getParcelableIntentExtra(intent: Intent, key: String): Intent? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(key, Intent::class.java)
+        } else {
+            intent.getParcelableExtra(key) as? Intent
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun getParcelableArrayExtraCompat(intent: Intent, key: String): Array<out Parcelable>? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableArrayExtra(key, Parcelable::class.java)
+        } else {
+            intent.getParcelableArrayExtra(key)
+        }
+    }
+
+    private fun sanitizeChooserTargets(chooser: Intent, depth: Int = 0) {
+        if (chooser.action != Intent.ACTION_CHOOSER) return
+        check(depth <= MAX_CHOOSER_DEPTH) { "Refusing to forward deeply nested ACTION_CHOOSER" }
+
+        val nested = getParcelableIntentExtra(chooser, Intent.EXTRA_INTENT)
+        checkNotNull(nested) { "Refusing to forward ACTION_CHOOSER without Intent.EXTRA_INTENT" }
+        sanitizeNestedIntent(nested, depth + 1)
+        chooser.putExtra(Intent.EXTRA_INTENT, nested)
+
+        for (arrayKey in CHOOSER_EXTRA_INTENT_ARRAY_KEYS) {
+            if (!chooser.hasExtra(arrayKey)) continue
+            val parcelables = getParcelableArrayExtraCompat(chooser, arrayKey)
+            checkNotNull(parcelables) { "Refusing to forward ACTION_CHOOSER with invalid $arrayKey" }
+            for (item in parcelables) {
+                val extraIntent = item as? Intent
+                checkNotNull(extraIntent) {
+                    "Refusing to forward ACTION_CHOOSER with non-Intent entry in $arrayKey"
+                }
+                sanitizeNestedIntent(extraIntent, depth + 1)
+            }
+            chooser.putExtra(arrayKey, parcelables)
+        }
+    }
+
+    private fun sanitizeNestedIntent(nested: Intent, depth: Int) {
+        check(depth <= MAX_CHOOSER_DEPTH) { "Refusing to forward deeply nested ACTION_CHOOSER" }
+        nested.removeFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+        )
+        check(nested.selector == null) { "Refusing to forward nested Intent with non-null selector" }
+        check(nested.clipData == null) { "Refusing to forward nested Intent with non-null clipData" }
+        check(nested.data == null) { "Refusing to forward nested Intent with non-null data" }
+        if (nested.action == Intent.ACTION_CHOOSER) {
+            sanitizeChooserTargets(nested, depth)
         }
     }
 
@@ -365,6 +429,12 @@ class PhotoPickerHookEntry : XposedModule() {
     }
 
     private fun applyIntentRewrite(dest: Intent, src: Intent) {
+        check(src.selector == null) { "Refusing to rewrite Intent with non-null selector" }
+        check(src.clipData == null) { "Refusing to rewrite Intent with non-null clipData" }
+        check(src.data == null) { "Refusing to rewrite Intent with non-null data" }
+        if (src.action == Intent.ACTION_CHOOSER) {
+            sanitizeChooserTargets(src)
+        }
         dest.action = src.action
         dest.setDataAndType(src.data, src.type)
         dest.selector = null
@@ -452,10 +522,14 @@ class PhotoPickerHookEntry : XposedModule() {
         sourceTag: String
     ): Intent? {
         if (incoming == null) return null
-        val bypass = incoming.getBooleanExtra(IntentRewriter.EXTRA_BYPASS, false)
+        val bypass = runCatching {
+            incoming.getBooleanExtra(IntentRewriter.EXTRA_BYPASS, false)
+        }.getOrDefault(false)
         val action = incoming.action
         val mime = incoming.type
-        val extraMimes = incoming.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)
+        val extraMimes = runCatching {
+            incoming.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)
+        }.getOrNull()
         if (!IntentRewriter.shouldInterceptFilePicker(action, config, bypass)) {
             return null
         }
@@ -494,24 +568,63 @@ class PhotoPickerHookEntry : XposedModule() {
         return candidate
     }
 
+    @Suppress("DEPRECATION")
+    private fun extractFilePickerExtras(incoming: Intent): Map<String, Any?> {
+        val bundle = runCatching { incoming.extras }.getOrNull() ?: return emptyMap()
+        val result = HashMap<String, Any?>(IntentRewriter.FILE_PICKER_OPTION_EXTRA_KEYS.size)
+        for (key in IntentRewriter.FILE_PICKER_OPTION_EXTRA_KEYS) {
+            runCatching {
+                if (bundle.containsKey(key)) {
+                    result[key] = bundle.get(key)
+                }
+            }
+        }
+        return result
+    }
+
+    private fun buildFilePickerBaseIntent(spec: FilePickerIntentSpec): Intent = Intent(spec.action).apply {
+        if (spec.mimeType != null) {
+            type = spec.mimeType
+        }
+        spec.categories.forEach { addCategory(it) }
+        if (spec.extraMimeTypes != null) {
+            putExtra(Intent.EXTRA_MIME_TYPES, spec.extraMimeTypes)
+        }
+        if (spec.allowMultiple) {
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        }
+        if (spec.localOnly) {
+            putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+        }
+        if (spec.title != null) {
+            putExtra(Intent.EXTRA_TITLE, spec.title)
+        }
+        putExtra(IntentRewriter.EXTRA_BYPASS, true)
+    }
+
     private fun buildDocumentsUiIntent(incoming: Intent, pm: PackageManager): Intent? {
+        val spec = IntentRewriter.buildFilePickerSpec(
+            action = incoming.action,
+            mimeType = incoming.type,
+            categories = runCatching { incoming.categories?.toSet() }.getOrNull(),
+            incomingExtras = extractFilePickerExtras(incoming)
+        ) ?: return null
+
         val packages = listOf(
             ConfigManager.AOSP_DOCUMENTSUI_PKG,
             ConfigManager.GOOGLE_DOCUMENTSUI_PKG
         )
         for (pkg in packages) {
-            val explicit = Intent(incoming).apply {
+            val explicit = buildFilePickerBaseIntent(spec).apply {
                 component = ComponentName(pkg, ConfigManager.DOCUMENTSUI_PICK_ACTIVITY_CLS)
                 `package` = pkg
-                putExtra(IntentRewriter.EXTRA_BYPASS, true)
             }
             if (explicit.resolveActivity(pm) != null) {
                 return explicit
             }
-            val byPkg = Intent(incoming).apply {
+            val byPkg = buildFilePickerBaseIntent(spec).apply {
                 component = null
                 `package` = pkg
-                putExtra(IntentRewriter.EXTRA_BYPASS, true)
             }
             if (byPkg.resolveActivity(pm) != null) {
                 return byPkg
@@ -520,11 +633,17 @@ class PhotoPickerHookEntry : XposedModule() {
         return null
     }
 
-    private fun buildFileChooserIntent(incoming: Intent): Intent {
-        val inner = Intent(incoming).apply {
+    private fun buildFileChooserIntent(incoming: Intent): Intent? {
+        val spec = IntentRewriter.buildFilePickerSpec(
+            action = incoming.action,
+            mimeType = incoming.type,
+            categories = runCatching { incoming.categories?.toSet() }.getOrNull(),
+            incomingExtras = extractFilePickerExtras(incoming)
+        ) ?: return null
+
+        val inner = buildFilePickerBaseIntent(spec).apply {
             component = null
             `package` = null
-            putExtra(IntentRewriter.EXTRA_BYPASS, true)
         }
         return Intent(Intent.ACTION_CHOOSER).apply {
             putExtra(Intent.EXTRA_INTENT, inner)
@@ -652,5 +771,13 @@ class PhotoPickerHookEntry : XposedModule() {
             putExtra(Intent.EXTRA_INTENT, inner)
             putExtra(Intent.EXTRA_TITLE, "选择照片来源")
         }
+    }
+
+    companion object {
+        private const val MAX_CHOOSER_DEPTH = 3
+        private val CHOOSER_EXTRA_INTENT_ARRAY_KEYS = arrayOf(
+            Intent.EXTRA_INITIAL_INTENTS,
+            Intent.EXTRA_ALTERNATE_INTENTS
+        )
     }
 }
