@@ -283,5 +283,21 @@ class IntentRewriterTest {
         assertEquals(0, forwarded and IntentRewriter.FLAG_ACTIVITY_NEW_TASK)
         assertEquals(IntentRewriter.FLAG_ACTIVITY_FORWARD_RESULT, forwarded and IntentRewriter.FLAG_ACTIVITY_FORWARD_RESULT)
         assertEquals(benignFlag, forwarded and benignFlag)
+
+        assertEquals(0, IntentRewriter.stripUriGrantFlags(0))
+        assertEquals(IntentRewriter.FLAG_ACTIVITY_FORWARD_RESULT, IntentRewriter.sanitizeForwardFlags(0))
+
+        val preForwarded = benignFlag or
+            IntentRewriter.FLAG_ACTIVITY_FORWARD_RESULT or
+            IntentRewriter.FLAG_ACTIVITY_NEW_TASK or
+            IntentRewriter.FLAG_GRANT_READ_URI_PERMISSION
+        assertEquals(
+            benignFlag or IntentRewriter.FLAG_ACTIVITY_FORWARD_RESULT,
+            IntentRewriter.sanitizeForwardFlags(preForwarded)
+        )
+        assertEquals(
+            IntentRewriter.FLAG_ACTIVITY_FORWARD_RESULT,
+            IntentRewriter.sanitizeForwardFlags(IntentRewriter.FLAG_ACTIVITY_FORWARD_RESULT)
+        )
     }
 }
