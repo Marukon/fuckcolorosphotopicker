@@ -82,6 +82,7 @@ data class PickerConfig(
 object ConfigManager {
     const val REMOTE_PREFS_GROUP = "config"
     const val KEY_JSON = "config_json"
+    const val KEY_PENDING_SYNC = "pending_sync"
 
     const val GOOGLE_PHOTOS_PKG = "com.google.android.apps.photos"
     const val GOOGLE_PHOTOS_PICKER_CLS = "com.google.android.apps.photos.picker.external.ExternalPickerActivity"
@@ -100,7 +101,7 @@ object ConfigManager {
     const val GOOGLE_DOCUMENTSUI_PKG = "com.google.android.documentsui"
     const val DOCUMENTSUI_PICK_ACTIVITY_CLS = "com.android.documentsui.picker.PickActivity"
 
-    private const val LOCAL_PREFS_NAME = "picker_config_cache"
+    internal const val LOCAL_PREFS_NAME = "picker_config_cache"
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -116,27 +117,48 @@ object ConfigManager {
     @JvmStatic
     fun isSelfHooked(): Boolean = false
 
+    fun encode(config: PickerConfig): String {
+        return json.encodeToString(PickerConfig.serializer(), config)
+    }
+
+    fun decodeOrNull(raw: String?): PickerConfig? {
+        if (raw.isNullOrBlank()) return null
+        return try {
+            json.decodeFromString(PickerConfig.serializer(), raw)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     fun loadFromApp(context: Context): PickerConfig {
+        val localPrefs = context.getSharedPreferences(LOCAL_PREFS_NAME, Context.MODE_PRIVATE)
+        val localRaw = localPrefs.getString(KEY_JSON, null)
+        if (localPrefs.getBoolean(KEY_PENDING_SYNC, false)) {
+            return decode(localRaw)
+        }
         val remotePrefs = try {
             PickerApp.getService()?.getRemotePreferences(REMOTE_PREFS_GROUP)
         } catch (_: Throwable) {
             null
         }
-        val raw = remotePrefs?.getString(KEY_JSON, null)
-            ?: context.getSharedPreferences(LOCAL_PREFS_NAME, Context.MODE_PRIVATE)
-                .getString(KEY_JSON, null)
-        return decode(raw)
+        val remoteRaw = try {
+            remotePrefs?.getString(KEY_JSON, null)
+        } catch (_: Throwable) {
+            null
+        }
+        return decodeOrNull(remoteRaw) ?: decode(localRaw)
     }
 
     fun saveFromApp(context: Context, config: PickerConfig): Boolean {
-        val encoded = json.encodeToString(PickerConfig.serializer(), config)
-        context.getSharedPreferences(LOCAL_PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
+        val encoded = encode(config)
+        val localPrefs = context.getSharedPreferences(LOCAL_PREFS_NAME, Context.MODE_PRIVATE)
+        localPrefs.edit()
             .putString(KEY_JSON, encoded)
+            .putBoolean(KEY_PENDING_SYNC, true)
             .apply()
 
         val service = PickerApp.getService() ?: return false
-        return try {
+        val synced = try {
             val remotePrefs = service.getRemotePreferences(REMOTE_PREFS_GROUP)
             remotePrefs.edit()
                 .putString(KEY_JSON, encoded)
@@ -144,6 +166,12 @@ object ConfigManager {
         } catch (_: Throwable) {
             false
         }
+        if (synced) {
+            localPrefs.edit()
+                .putBoolean(KEY_PENDING_SYNC, false)
+                .apply()
+        }
+        return synced
     }
 
     fun readFromRemotePrefs(prefs: SharedPreferences?): PickerConfig {
@@ -163,11 +191,6 @@ object ConfigManager {
     }
 
     fun decode(raw: String?): PickerConfig {
-        if (raw.isNullOrBlank()) return PickerConfig()
-        return try {
-            json.decodeFromString(PickerConfig.serializer(), raw)
-        } catch (_: Throwable) {
-            PickerConfig()
-        }
+        return decodeOrNull(raw) ?: PickerConfig()
     }
 }

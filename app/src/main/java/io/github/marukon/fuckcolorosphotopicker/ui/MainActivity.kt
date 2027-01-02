@@ -1,10 +1,7 @@
 package io.github.marukon.fuckcolorosphotopicker.ui
 
 import android.app.Activity
-import android.content.ComponentName
-import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -40,6 +37,7 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SyncProblem
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
@@ -64,7 +62,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -78,10 +75,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.libxposed.service.XposedService
 import io.github.marukon.fuckcolorosphotopicker.BuildConfig
 import io.github.marukon.fuckcolorosphotopicker.PickerApp
 import io.github.marukon.fuckcolorosphotopicker.data.ConfigManager
+import io.github.marukon.fuckcolorosphotopicker.data.ConfigSyncState
 import io.github.marukon.fuckcolorosphotopicker.data.FilePickerMode
 import io.github.marukon.fuckcolorosphotopicker.data.PickerConfig
 import io.github.marukon.fuckcolorosphotopicker.data.PickerMode
@@ -92,24 +94,6 @@ private enum class HomeTab(val label: String) {
     SETTINGS("设置")
 }
 
-private data class ServiceSnapshot(
-    val connected: Boolean = false,
-    val apiVersion: Int? = null,
-    val frameworkName: String? = null,
-    val photoScopeReady: Boolean = false,
-    val fileScopeReady: Boolean = false,
-    val systemScopeReady: Boolean = false
-) {
-    val allCoreScopesReady: Boolean
-        get() = photoScopeReady && fileScopeReady
-}
-
-private data class TargetAvailability(
-    val googlePhotosReady: Boolean,
-    val aospPickerReady: Boolean,
-    val documentsUiReady: Boolean
-)
-
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -117,19 +101,20 @@ class MainActivity : ComponentActivity() {
         PickerApp.registerServiceListener()
 
         setContent {
+            val viewModel: MainViewModel = viewModel(factory = MainViewModel.Factory(application))
             var selectedTab by remember { mutableStateOf(HomeTab.PHOTO) }
-            var serviceSnapshot by remember { mutableStateOf(buildSnapshot(PickerApp.getService())) }
-            var config by remember { mutableStateOf(ConfigManager.loadFromApp(this)) }
-            var iconHidden by remember { mutableStateOf(isLauncherIconHidden(this)) }
+            val serviceSnapshot by viewModel.serviceSnapshot.collectAsStateWithLifecycle()
+            val config by viewModel.config.collectAsStateWithLifecycle()
+            val syncState by viewModel.syncState.collectAsStateWithLifecycle()
+            val availability by viewModel.targetAvailability.collectAsStateWithLifecycle()
+            val iconHidden by viewModel.iconHidden.collectAsStateWithLifecycle()
+            val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
+            val appsLoading by viewModel.appsLoading.collectAsStateWithLifecycle()
             var photoTestSummary by remember { mutableStateOf<String?>(null) }
             var fileTestSummary by remember { mutableStateOf<String?>(null) }
-            var installedApps by remember { mutableStateOf<List<InstalledAppItem>>(emptyList()) }
-            var appsLoading by remember { mutableStateOf(true) }
-            val availability = remember { probeAvailability(this) }
 
-            LaunchedEffect(Unit) {
-                installedApps = AppListLoader.loadInstalledApps(this@MainActivity)
-                appsLoading = false
+            LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+                viewModel.onResumeRefresh()
             }
 
             val photoTestLauncher = rememberLauncherForActivityResult(
@@ -144,17 +129,6 @@ class MainActivity : ComponentActivity() {
                 fileTestSummary = formatPickerResult(result.resultCode, result.data)
             }
 
-            DisposableEffect(Unit) {
-                val observer: (XposedService?) -> Unit = { service ->
-                    serviceSnapshot = buildSnapshot(service)
-                    if (service != null) {
-                        config = ConfigManager.loadFromApp(this@MainActivity)
-                    }
-                }
-                PickerApp.addServiceObserver(observer)
-                onDispose { PickerApp.removeServiceObserver(observer) }
-            }
-
             PickerTheme {
                 MainScaffold(
                     selectedTab = selectedTab,
@@ -162,19 +136,18 @@ class MainActivity : ComponentActivity() {
                     snapshot = serviceSnapshot,
                     isSelfHooked = ConfigManager.isSelfHooked(),
                     config = config,
+                    syncState = syncState,
                     availability = availability,
                     iconHidden = iconHidden,
                     installedApps = installedApps,
                     appsLoading = appsLoading,
                     photoTestSummary = photoTestSummary,
                     fileTestSummary = fileTestSummary,
-                    onConfigChange = { next, showToast ->
-                        config = next
-                        val synced = ConfigManager.saveFromApp(this, next)
-                        if (showToast || !synced) {
-                            val msg = if (synced) "配置已同步至 RemotePreferences" else "未连接 LSPosed，已暂存本地"
-                            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-                        }
+                    onConfigChange = { next ->
+                        viewModel.updateConfig(next)
+                    },
+                    onRetrySync = {
+                        viewModel.retrySync()
                     },
                     onRequestScopes = { packages ->
                         val service = PickerApp.getService()
@@ -186,8 +159,8 @@ class MainActivity : ComponentActivity() {
                                     packages,
                                     object : XposedService.OnScopeEventListener {
                                         override fun onScopeRequestApproved(approved: List<String>) {
+                                            viewModel.refreshServiceSnapshot()
                                             runOnUiThread {
-                                                serviceSnapshot = buildSnapshot(PickerApp.getService())
                                                 Toast.makeText(this@MainActivity, "作用域已更新", Toast.LENGTH_SHORT).show()
                                             }
                                         }
@@ -205,8 +178,7 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onToggleHideIcon = { hidden ->
-                        setLauncherIconHidden(this, hidden)
-                        iconHidden = hidden
+                        viewModel.setLauncherIconHidden(hidden)
                         val msg = if (hidden) "已隐藏桌面图标" else "已恢复桌面图标"
                         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                     },
@@ -262,8 +234,6 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
-        private const val LAUNCHER_ALIAS = "io.github.marukon.fuckcolorosphotopicker.ui.LauncherAlias"
-
         private fun formatPickerResult(resultCode: Int, data: Intent?): String {
             if (resultCode != Activity.RESULT_OK) return "已取消选择"
             val clipCount = data?.clipData?.itemCount ?: 0
@@ -273,65 +243,6 @@ class MainActivity : ComponentActivity() {
                 else -> 0
             }
             return if (count > 0) "成功返回 $count 项" else "返回成功但无数据"
-        }
-
-        private fun buildSnapshot(service: XposedService?): ServiceSnapshot {
-            if (service == null) return ServiceSnapshot()
-            val api = runCatching { service.apiVersion }.getOrNull()
-            val name = runCatching { service.frameworkName }.getOrNull()
-            val scope = runCatching { service.scope }.getOrDefault(emptyList())
-            return ServiceSnapshot(
-                connected = true,
-                apiVersion = api,
-                frameworkName = name,
-                photoScopeReady = ConfigManager.COLOROS_PHOTOPICKER_PKG in scope,
-                fileScopeReady = ConfigManager.COLOROS_FILEMANAGER_PKG in scope,
-                systemScopeReady = "android" in scope || "system" in scope
-            )
-        }
-
-        private fun probeAvailability(context: Context): TargetAvailability {
-            val pm = context.packageManager
-            val googleIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
-                type = "image/*"
-                `package` = ConfigManager.GOOGLE_PHOTOS_PKG
-            }
-            val aospIntent = Intent("android.provider.action.PICK_IMAGES").apply {
-                `package` = ConfigManager.AOSP_MEDIA_MODULE_PKG
-            }
-            val docAosp = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                type = "*/*"
-                `package` = ConfigManager.AOSP_DOCUMENTSUI_PKG
-            }
-            val docGoogle = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                type = "*/*"
-                `package` = ConfigManager.GOOGLE_DOCUMENTSUI_PKG
-            }
-            return TargetAvailability(
-                googlePhotosReady = googleIntent.resolveActivity(pm) != null,
-                aospPickerReady = aospIntent.resolveActivity(pm) != null,
-                documentsUiReady = docAosp.resolveActivity(pm) != null || docGoogle.resolveActivity(pm) != null
-            )
-        }
-
-        private fun isLauncherIconHidden(context: Context): Boolean {
-            val component = ComponentName(context, LAUNCHER_ALIAS)
-            val state = context.packageManager.getComponentEnabledSetting(component)
-            return state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-        }
-
-        private fun setLauncherIconHidden(context: Context, hidden: Boolean) {
-            val component = ComponentName(context, LAUNCHER_ALIAS)
-            val newState = if (hidden) {
-                PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-            } else {
-                PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-            }
-            context.packageManager.setComponentEnabledSetting(
-                component,
-                newState,
-                PackageManager.DONT_KILL_APP
-            )
         }
     }
 }
@@ -344,13 +255,15 @@ private fun MainScaffold(
     snapshot: ServiceSnapshot,
     isSelfHooked: Boolean,
     config: PickerConfig,
+    syncState: ConfigSyncState,
     availability: TargetAvailability,
     iconHidden: Boolean,
     installedApps: List<InstalledAppItem>,
     appsLoading: Boolean,
     photoTestSummary: String?,
     fileTestSummary: String?,
-    onConfigChange: (PickerConfig, Boolean) -> Unit,
+    onConfigChange: (PickerConfig) -> Unit,
+    onRetrySync: () -> Unit,
     onRequestScopes: (List<String>) -> Unit,
     onToggleHideIcon: (Boolean) -> Unit,
     onTestPickImages: () -> Unit,
@@ -433,60 +346,73 @@ private fun MainScaffold(
             }
         }
     ) { padding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            when (selectedTab) {
-                HomeTab.PHOTO -> PhotoInterceptionPage(
-                    snapshot = snapshot,
-                    config = config,
-                    availability = availability,
-                    installedApps = installedApps,
-                    appsLoading = appsLoading,
-                    testSummary = photoTestSummary,
-                    onConfigChange = onConfigChange,
-                    onRequestPhotoScope = {
-                        onRequestScopes(listOf(ConfigManager.COLOROS_PHOTOPICKER_PKG))
-                    },
-                    onTestPickImages = onTestPickImages,
-                    onTestGetContentMedia = onTestGetContentMedia
+            if (syncState !is ConfigSyncState.Synced) {
+                SyncStatusBanner(
+                    syncState = syncState,
+                    onRetrySync = onRetrySync,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                 )
-                HomeTab.FILE -> FileInterceptionPage(
-                    snapshot = snapshot,
-                    config = config,
-                    availability = availability,
-                    testSummary = fileTestSummary,
-                    onConfigChange = onConfigChange,
-                    onRequestFileScopes = {
-                        val missing = buildList {
-                            if (!snapshot.fileScopeReady) add(ConfigManager.COLOROS_FILEMANAGER_PKG)
-                            if (!snapshot.systemScopeReady) add("android")
-                        }
-                        onRequestScopes(missing)
-                    },
-                    onTestOpenDocument = onTestOpenDocument,
-                    onTestOpenTree = onTestOpenTree,
-                    onTestCreateDocument = onTestCreateDocument,
-                    onTestGetContentFile = onTestGetContentFile
-                )
-                HomeTab.SETTINGS -> SettingsPage(
-                    snapshot = snapshot,
-                    isSelfHooked = isSelfHooked,
-                    config = config,
-                    iconHidden = iconHidden,
-                    onConfigChange = onConfigChange,
-                    onRequestMissingScopes = {
-                        val missing = buildList {
-                            if (!snapshot.photoScopeReady) add(ConfigManager.COLOROS_PHOTOPICKER_PKG)
-                            if (!snapshot.fileScopeReady) add(ConfigManager.COLOROS_FILEMANAGER_PKG)
-                            if (!snapshot.systemScopeReady) add("android")
-                        }
-                        onRequestScopes(missing)
-                    },
-                    onToggleHideIcon = onToggleHideIcon
-                )
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                when (selectedTab) {
+                    HomeTab.PHOTO -> PhotoInterceptionPage(
+                        snapshot = snapshot,
+                        config = config,
+                        availability = availability,
+                        installedApps = installedApps,
+                        appsLoading = appsLoading,
+                        testSummary = photoTestSummary,
+                        onConfigChange = onConfigChange,
+                        onRequestPhotoScope = {
+                            onRequestScopes(listOf(ConfigManager.COLOROS_PHOTOPICKER_PKG))
+                        },
+                        onTestPickImages = onTestPickImages,
+                        onTestGetContentMedia = onTestGetContentMedia
+                    )
+                    HomeTab.FILE -> FileInterceptionPage(
+                        snapshot = snapshot,
+                        config = config,
+                        availability = availability,
+                        testSummary = fileTestSummary,
+                        onConfigChange = onConfigChange,
+                        onRequestFileScopes = {
+                            val missing = buildList {
+                                if (!snapshot.fileScopeReady) add(ConfigManager.COLOROS_FILEMANAGER_PKG)
+                                if (!snapshot.systemScopeReady) add("android")
+                            }
+                            onRequestScopes(missing)
+                        },
+                        onTestOpenDocument = onTestOpenDocument,
+                        onTestOpenTree = onTestOpenTree,
+                        onTestCreateDocument = onTestCreateDocument,
+                        onTestGetContentFile = onTestGetContentFile
+                    )
+                    HomeTab.SETTINGS -> SettingsPage(
+                        snapshot = snapshot,
+                        isSelfHooked = isSelfHooked,
+                        config = config,
+                        iconHidden = iconHidden,
+                        onConfigChange = onConfigChange,
+                        onRequestMissingScopes = {
+                            val missing = buildList {
+                                if (!snapshot.photoScopeReady) add(ConfigManager.COLOROS_PHOTOPICKER_PKG)
+                                if (!snapshot.fileScopeReady) add(ConfigManager.COLOROS_FILEMANAGER_PKG)
+                                if (!snapshot.systemScopeReady) add("android")
+                            }
+                            onRequestScopes(missing)
+                        },
+                        onToggleHideIcon = onToggleHideIcon
+                    )
+                }
             }
         }
     }
@@ -501,7 +427,7 @@ private fun PhotoInterceptionPage(
     installedApps: List<InstalledAppItem>,
     appsLoading: Boolean,
     testSummary: String?,
-    onConfigChange: (PickerConfig, Boolean) -> Unit,
+    onConfigChange: (PickerConfig) -> Unit,
     onRequestPhotoScope: () -> Unit,
     onTestPickImages: () -> Unit,
     onTestGetContentMedia: () -> Unit
@@ -579,7 +505,7 @@ private fun PhotoInterceptionPage(
                             selected = config.resolvedMode() == mode,
                             badge = badge,
                             badgePositive = badgePositive,
-                            onSelect = { onConfigChange(config.copy(mode = mode.name), true) }
+                            onSelect = { onConfigChange(config.copy(mode = mode.name)) }
                         )
                         if (index < PickerMode.entries.lastIndex) {
                             HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
@@ -604,7 +530,7 @@ private fun PhotoInterceptionPage(
                         subtitle = "接管图片与视频 GET_CONTENT 请求",
                         checked = config.interceptLegacyGetContent,
                         onCheckedChange = { checked ->
-                            onConfigChange(config.copy(interceptLegacyGetContent = checked), false)
+                            onConfigChange(config.copy(interceptLegacyGetContent = checked))
                         }
                     )
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
@@ -613,7 +539,7 @@ private fun PhotoInterceptionPage(
                         subtitle = "接管旧版 ACTION_PICK 选图请求",
                         checked = config.interceptActionPick,
                         onCheckedChange = { checked ->
-                            onConfigChange(config.copy(interceptActionPick = checked), false)
+                            onConfigChange(config.copy(interceptActionPick = checked))
                         }
                     )
                 }
@@ -700,7 +626,7 @@ private fun PhotoInterceptionPage(
                 }
                 if (configuredCount > 0) {
                     TextButton(
-                        onClick = { onConfigChange(config.copy(perAppPhotoModes = emptyMap()), true) },
+                        onClick = { onConfigChange(config.copy(perAppPhotoModes = emptyMap())) },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                     ) {
                         Icon(
@@ -888,7 +814,7 @@ private fun PhotoInterceptionPage(
                             subtitle = "当前默认：${config.resolvedMode().shortLabel}",
                             selected = currentOverride == null,
                             onSelect = {
-                                onConfigChange(config.withAppPhotoMode(targetApp.packageName, null), true)
+                                onConfigChange(config.withAppPhotoMode(targetApp.packageName, null))
                                 editingApp = null
                             }
                         )
@@ -899,7 +825,7 @@ private fun PhotoInterceptionPage(
                                 subtitle = mode.description,
                                 selected = currentOverride == mode,
                                 onSelect = {
-                                    onConfigChange(config.withAppPhotoMode(targetApp.packageName, mode), true)
+                                    onConfigChange(config.withAppPhotoMode(targetApp.packageName, mode))
                                     editingApp = null
                                 }
                             )
@@ -1010,7 +936,7 @@ private fun FileInterceptionPage(
     config: PickerConfig,
     availability: TargetAvailability,
     testSummary: String?,
-    onConfigChange: (PickerConfig, Boolean) -> Unit,
+    onConfigChange: (PickerConfig) -> Unit,
     onRequestFileScopes: () -> Unit,
     onTestOpenDocument: () -> Unit,
     onTestOpenTree: () -> Unit,
@@ -1120,7 +1046,7 @@ private fun FileInterceptionPage(
                         selected = config.resolvedFileMode() == mode,
                         badge = badge,
                         badgePositive = availability.documentsUiReady,
-                        onSelect = { onConfigChange(config.copy(filePickerMode = mode.name), true) }
+                        onSelect = { onConfigChange(config.copy(filePickerMode = mode.name)) }
                     )
                     if (index < FilePickerMode.entries.lastIndex) {
                         HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
@@ -1220,7 +1146,7 @@ private fun SettingsPage(
     isSelfHooked: Boolean,
     config: PickerConfig,
     iconHidden: Boolean,
-    onConfigChange: (PickerConfig, Boolean) -> Unit,
+    onConfigChange: (PickerConfig) -> Unit,
     onRequestMissingScopes: () -> Unit,
     onToggleHideIcon: (Boolean) -> Unit
 ) {
@@ -1335,7 +1261,7 @@ private fun SettingsPage(
                     subtitle = "在 LSPosed 日志记录调用方与转发详情",
                     checked = config.debugLog,
                     onCheckedChange = { checked ->
-                        onConfigChange(config.copy(debugLog = checked), false)
+                        onConfigChange(config.copy(debugLog = checked))
                     }
                 )
             }
@@ -1363,6 +1289,93 @@ private fun SettingsPage(
         }
 
         Spacer(modifier = Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun SyncStatusBanner(
+    syncState: ConfigSyncState,
+    onRetrySync: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isError = syncState is ConfigSyncState.SyncError
+    val isSyncing = syncState is ConfigSyncState.Syncing
+    val containerColor = when (syncState) {
+        is ConfigSyncState.SyncError -> MaterialTheme.colorScheme.errorContainer
+        is ConfigSyncState.PendingLocal -> MaterialTheme.colorScheme.tertiaryContainer
+        is ConfigSyncState.Syncing -> MaterialTheme.colorScheme.primaryContainer
+        is ConfigSyncState.Synced -> return
+    }
+    val title = when (syncState) {
+        is ConfigSyncState.SyncError -> "配置同步失败"
+        is ConfigSyncState.PendingLocal -> "存在未同步的本地配置"
+        is ConfigSyncState.Syncing -> "正在同步配置"
+        is ConfigSyncState.Synced -> return
+    }
+    val subtitle = when (syncState) {
+        is ConfigSyncState.SyncError -> syncState.message?.takeIf { it.isNotBlank() }
+            ?: "写入 RemotePreferences 失败，已保留本地配置"
+        is ConfigSyncState.PendingLocal -> "已暂存本地，连接 LSPosed 后自动同步"
+        is ConfigSyncState.Syncing -> "正在将配置写入 RemotePreferences…"
+        is ConfigSyncState.Synced -> return
+    }
+
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = containerColor)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (isSyncing) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.SyncProblem,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (!isSyncing) {
+                FilledTonalButton(
+                    onClick = onRetrySync,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = if (isError) "重试" else "立即重试",
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
     }
 }
 
