@@ -28,6 +28,45 @@ class IntentRewriterTest {
     }
 
     @Test
+    fun resolvesPerAppPhotoModesAndFallback() {
+        val base = PickerConfig(mode = PickerMode.GOOGLE_PHOTOS.name)
+            .withAppPhotoMode("com.tencent.mm", PickerMode.DISABLED)
+            .withAppPhotoMode("com.openai.chatgpt", PickerMode.AOSP_PICKER)
+
+        assertEquals(PickerMode.DISABLED, base.resolvedModeForApp("com.tencent.mm"))
+        assertEquals(PickerMode.AOSP_PICKER, base.resolvedModeForApp("com.openai.chatgpt"))
+        assertEquals(PickerMode.GOOGLE_PHOTOS, base.resolvedModeForApp("org.telegram.messenger"))
+        assertEquals(PickerMode.GOOGLE_PHOTOS, base.resolvedModeForApp(null))
+
+        assertTrue(IntentRewriter.isPhotoRedirectDisabled(base, "com.tencent.mm"))
+        assertFalse(IntentRewriter.isPhotoRedirectDisabled(base, "com.openai.chatgpt"))
+
+        val cleared = base.withAppPhotoMode("com.tencent.mm", null)
+        assertNull(cleared.appOverrideMode("com.tencent.mm"))
+        assertEquals(PickerMode.GOOGLE_PHOTOS, cleared.resolvedModeForApp("com.tencent.mm"))
+    }
+
+    @Test
+    fun picksRealCallerSkippingIntermediateTrampolines() {
+        assertEquals(
+            "com.tencent.mm",
+            IntentRewriter.pickEffectiveCaller(
+                listOf("com.android.documentsui", "com.tencent.mm", "com.android.photopicker")
+            )
+        )
+        assertEquals(
+            "com.openai.chatgpt",
+            IntentRewriter.pickEffectiveCaller(
+                listOf("com.openai.chatgpt", "com.android.documentsui")
+            )
+        )
+        assertEquals(
+            "com.android.documentsui",
+            IntentRewriter.pickEffectiveCaller(listOf(null, "", "com.android.documentsui"))
+        )
+    }
+
+    @Test
     fun respectsLegacyGetContentAndExtraMimeTypes() {
         val disabled = PickerConfig(interceptLegacyGetContent = false)
         val enabled = PickerConfig(interceptLegacyGetContent = true)

@@ -6,17 +6,25 @@ import io.github.marukon.fuckcolorosphotopicker.PickerApp
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
-enum class PickerMode(val label: String, val description: String) {
-    GOOGLE_PHOTOS("Google 相册", "使用 Google 相册挑选本地与云端媒体"),
-    AOSP_PICKER("Android 原生照片选择", "使用 MediaProvider 原生照片选择器"),
-    ASK_EVERY_TIME("每次弹窗选择", "弹出系统应用列表自由挑选图库"),
-    DISABLED("保持系统默认", "不重定向，保留系统原照片选择器")
+enum class PickerMode(
+    val label: String,
+    val shortLabel: String,
+    val description: String
+) {
+    GOOGLE_PHOTOS("Google 相册", "Google 相册", "使用 Google 相册挑选本地与云端媒体"),
+    AOSP_PICKER("Android 原生照片选择", "原生照片选择", "使用 MediaProvider 原生照片选择器"),
+    ASK_EVERY_TIME("每次弹窗选择", "弹窗选择", "弹出系统应用列表自由挑选图库"),
+    DISABLED("保持系统默认", "系统默认", "不重定向，保留系统原照片选择器")
 }
 
-enum class FilePickerMode(val label: String, val description: String) {
-    AOSP_DOCUMENTSUI("Android 原生文件选择", "恢复系统 DocumentsUI 原生文件选择"),
-    ASK_EVERY_TIME("每次弹窗选择", "弹出系统列表自由挑选文件管理器"),
-    DISABLED("保持系统默认", "不重定向，保留 ColorOS 文件选择")
+enum class FilePickerMode(
+    val label: String,
+    val shortLabel: String,
+    val description: String
+) {
+    AOSP_DOCUMENTSUI("Android 原生文件选择", "原生文件选择", "恢复系统 DocumentsUI 原生文件选择"),
+    ASK_EVERY_TIME("每次弹窗选择", "弹窗选择", "弹出系统列表自由挑选文件管理器"),
+    DISABLED("保持系统默认", "系统默认", "不重定向，保留 ColorOS 文件选择")
 }
 
 @Serializable
@@ -25,16 +33,49 @@ data class PickerConfig(
     val filePickerMode: String = FilePickerMode.AOSP_DOCUMENTSUI.name,
     val interceptLegacyGetContent: Boolean = true,
     val interceptActionPick: Boolean = false,
-    val debugLog: Boolean = false
+    val debugLog: Boolean = false,
+    val perAppPhotoModes: Map<String, String> = emptyMap()
 ) {
     fun resolvedMode(): PickerMode {
-        if (mode == "LOG_ONLY") return PickerMode.DISABLED
-        return PickerMode.entries.firstOrNull { it.name == mode } ?: PickerMode.GOOGLE_PHOTOS
+        return resolvePhotoModeName(mode) ?: PickerMode.GOOGLE_PHOTOS
+    }
+
+    fun resolvedModeForApp(callerPackage: String?): PickerMode {
+        if (!callerPackage.isNullOrBlank()) {
+            val overrideName = perAppPhotoModes[callerPackage]
+            if (overrideName != null) {
+                resolvePhotoModeName(overrideName)?.let { return it }
+            }
+        }
+        return resolvedMode()
+    }
+
+    fun appOverrideMode(packageName: String): PickerMode? {
+        val raw = perAppPhotoModes[packageName] ?: return null
+        return resolvePhotoModeName(raw)
+    }
+
+    fun withAppPhotoMode(packageName: String, mode: PickerMode?): PickerConfig {
+        val updated = perAppPhotoModes.toMutableMap()
+        if (mode == null) {
+            updated.remove(packageName)
+        } else {
+            updated[packageName] = mode.name
+        }
+        return copy(perAppPhotoModes = updated)
     }
 
     fun resolvedFileMode(): FilePickerMode {
         return FilePickerMode.entries.firstOrNull { it.name == filePickerMode }
             ?: FilePickerMode.AOSP_DOCUMENTSUI
+    }
+
+    companion object {
+        fun resolvePhotoModeName(raw: String?): PickerMode? {
+            if (raw.isNullOrBlank()) return null
+            if (raw == "LOG_ONLY") return PickerMode.DISABLED
+            return PickerMode.entries.firstOrNull { it.name == raw }
+        }
     }
 }
 

@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
+import android.os.Build
 import android.os.Bundle
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
@@ -83,6 +84,21 @@ class PhotoPickerHookEntry : XposedModule() {
         return ConfigManager.readFromRemotePrefs(remotePrefs)
     }
 
+    private fun resolveCallerPackage(activity: Activity): String? {
+        val candidates = buildList<String?> {
+            add(runCatching { activity.callingPackage }.getOrNull())
+            add(runCatching { activity.callingActivity?.packageName }.getOrNull())
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                add(runCatching { activity.launchedFromPackage }.getOrNull())
+            }
+            val ref = runCatching { activity.referrer }.getOrNull()
+            if (ref != null && ref.scheme == "android-app") {
+                add(ref.host)
+            }
+        }
+        return IntentRewriter.pickEffectiveCaller(candidates)
+    }
+
     private fun hookSelfActiveFlag(classLoader: ClassLoader) {
         try {
             val clazz = Class.forName(
@@ -114,10 +130,6 @@ class PhotoPickerHookEntry : XposedModule() {
         return null
     }
 
-    /**
-     * Suppresses ColorOS system_server policy that overrides com.android.documentsui with
-     * com.coloros.filemanager/com.oplus.filemanager.picker.PickerActivity.
-     */
     private fun hookSystemServerFilePickerPolicy(classLoader: ClassLoader) {
         if (!systemServerHooked.compareAndSet(false, true)) return
         try {
@@ -192,10 +204,12 @@ class PhotoPickerHookEntry : XposedModule() {
                 .intercept { chain ->
                     val activity = chain.thisObject as Activity
                     val incoming = activity.intent
+                    val callerPackage = resolveCallerPackage(activity)
                     val config = currentConfig()
                     val target = tryBuildPhotoRedirectIntent(
                         incoming = incoming,
                         config = config,
+                        callerPackage = callerPackage,
                         pm = activity.packageManager,
                         sourceTag = "photopicker"
                     )
@@ -228,6 +242,7 @@ class PhotoPickerHookEntry : XposedModule() {
                             val target = tryBuildFileRedirectIntent(
                                 incoming = activity.intent,
                                 config = currentConfig(),
+                                callerPackage = resolveCallerPackage(activity),
                                 pm = activity.packageManager,
                                 sourceTag = "filemanager"
                             )
@@ -256,6 +271,7 @@ class PhotoPickerHookEntry : XposedModule() {
                         tryBuildFileRedirectIntent(
                             incoming = incoming,
                             config = currentConfig(),
+                            callerPackage = resolveCallerPackage(activity),
                             pm = activity.packageManager,
                             sourceTag = "filemanager:${activity.javaClass.simpleName}"
                         )
@@ -310,11 +326,13 @@ class PhotoPickerHookEntry : XposedModule() {
                                 val target = tryBuildPhotoRedirectIntent(
                                     incoming = intent,
                                     config = config,
+                                    callerPackage = packageName,
                                     pm = context.packageManager,
                                     sourceTag = "app:$packageName"
                                 ) ?: tryBuildFileRedirectIntent(
                                     incoming = intent,
                                     config = config,
+                                    callerPackage = packageName,
                                     pm = context.packageManager,
                                     sourceTag = "app:$packageName"
                                 )
@@ -359,6 +377,7 @@ class PhotoPickerHookEntry : XposedModule() {
     private fun tryBuildPhotoRedirectIntent(
         incoming: Intent?,
         config: PickerConfig,
+        callerPackage: String?,
         pm: PackageManager,
         sourceTag: String
     ): Intent? {
@@ -371,6 +390,7 @@ class PhotoPickerHookEntry : XposedModule() {
             return null
         }
 
+        val effectiveMode = config.resolvedModeForApp(callerPackage)
         val pickMax = if (incoming.hasExtra(IntentRewriter.EXTRA_PICK_IMAGES_MAX)) {
             incoming.getIntExtra(IntentRewriter.EXTRA_PICK_IMAGES_MAX, 1)
         } else {
@@ -382,16 +402,16 @@ class PhotoPickerHookEntry : XposedModule() {
 
         if (config.debugLog) {
             HookLogger.i(
-                "[$sourceTag] photo incoming: mode=${config.resolvedMode()}, action=$action, " +
-                    "type=$mime, extraMimes=${extraMimes?.joinToString()}, " +
-                    "component=${incoming.component}, pickMax=$pickMax, allowMultiple=$allowMultiple"
+                "[$sourceTag] photo incoming: caller=$callerPackage, effectiveMode=$effectiveMode, " +
+                    "action=$action, type=$mime, extraMimes=${extraMimes?.joinToString()}, " +
+                    "pickMax=$pickMax, allowMultiple=$allowMultiple"
             )
         }
 
-        if (IntentRewriter.isPhotoRedirectDisabled(config)) return null
+        if (effectiveMode == PickerMode.DISABLED) return null
 
         val mediaSpec = IntentRewriter.resolveMediaSpec(action, mime, extraMimes)
-        val candidate = when (config.resolvedMode()) {
+        val candidate = when (effectiveMode) {
             PickerMode.DISABLED -> null
             PickerMode.AOSP_PICKER -> buildAospPickerIntent(incoming, action, mediaSpec, allowMultiple, pm)
             PickerMode.GOOGLE_PHOTOS -> buildGooglePhotosIntent(mediaSpec, allowMultiple, localOnly, pm)
@@ -411,6 +431,7 @@ class PhotoPickerHookEntry : XposedModule() {
     private fun tryBuildFileRedirectIntent(
         incoming: Intent?,
         config: PickerConfig,
+        callerPackage: String?,
         pm: PackageManager,
         sourceTag: String
     ): Intent? {
@@ -425,18 +446,17 @@ class PhotoPickerHookEntry : XposedModule() {
 
         if (config.debugLog) {
             HookLogger.i(
-                "[$sourceTag] file incoming: fileMode=${config.resolvedFileMode()}, action=$action, " +
-                    "type=$mime, extraMimes=${extraMimes?.joinToString()}, component=${incoming.component}"
+                "[$sourceTag] file incoming: caller=$callerPackage, fileMode=${config.resolvedFileMode()}, " +
+                    "action=$action, type=$mime, extraMimes=${extraMimes?.joinToString()}"
             )
         }
 
-        // If pure media GET_CONTENT reached filemanager and user prefers photo redirect, honor it.
         if (action == IntentRewriter.ACTION_GET_CONTENT &&
             config.interceptLegacyGetContent &&
-            !IntentRewriter.isPhotoRedirectDisabled(config) &&
+            !IntentRewriter.isPhotoRedirectDisabled(config, callerPackage) &&
             IntentRewriter.isPureMediaRequest(mime, extraMimes)
         ) {
-            val photoTarget = tryBuildPhotoRedirectIntent(incoming, config, pm, sourceTag)
+            val photoTarget = tryBuildPhotoRedirectIntent(incoming, config, callerPackage, pm, sourceTag)
             if (photoTarget != null) return photoTarget
         }
 

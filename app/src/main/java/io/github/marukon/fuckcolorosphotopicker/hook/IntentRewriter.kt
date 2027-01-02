@@ -40,6 +40,19 @@ object IntentRewriter {
         ACTION_GET_CONTENT
     )
 
+    private val INTERMEDIATE_PACKAGES = setOf(
+        "com.android.photopicker",
+        "com.coloros.filemanager",
+        "com.android.documentsui",
+        "com.google.android.documentsui"
+    )
+
+    fun pickEffectiveCaller(candidates: List<String?>): String? {
+        val cleaned = candidates.mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }
+        return cleaned.firstOrNull { it !in INTERMEDIATE_PACKAGES }
+            ?: cleaned.firstOrNull()
+    }
+
     fun isMediaMime(mime: String?): Boolean {
         if (mime.isNullOrBlank()) return false
         val normalized = mime.trim().lowercase()
@@ -123,8 +136,8 @@ object IntentRewriter {
         return ResolvedMediaSpec(mimeType = "image/*", extraMimeTypes = null)
     }
 
-    fun isPhotoRedirectDisabled(config: PickerConfig): Boolean {
-        return config.resolvedMode() == PickerMode.DISABLED
+    fun isPhotoRedirectDisabled(config: PickerConfig, callerPackage: String? = null): Boolean {
+        return config.resolvedModeForApp(callerPackage) == PickerMode.DISABLED
     }
 
     fun isFileRedirectDisabled(config: PickerConfig): Boolean {
