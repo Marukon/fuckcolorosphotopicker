@@ -8,6 +8,7 @@ import io.github.marukon.fuckcolorosphotopicker.hook.IntentRewriter
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -283,5 +284,178 @@ class IntentRewriterTest {
         assertEquals(0, forwarded and IntentRewriter.FLAG_ACTIVITY_NEW_TASK)
         assertEquals(IntentRewriter.FLAG_ACTIVITY_FORWARD_RESULT, forwarded and IntentRewriter.FLAG_ACTIVITY_FORWARD_RESULT)
         assertEquals(benignFlag, forwarded and benignFlag)
+
+        val nested = IntentRewriter.sanitizeNestedChooserFlags(dangerous)
+        assertEquals(0, nested and IntentRewriter.URI_GRANT_FLAGS)
+        assertEquals(0, nested and IntentRewriter.FLAG_ACTIVITY_NEW_TASK)
+        assertEquals(0, nested and IntentRewriter.FLAG_ACTIVITY_FORWARD_RESULT)
+        assertEquals(benignFlag, nested and benignFlag)
+    }
+
+    @Test
+    fun buildsAllowlistedFilePickerSpecForOpenDocumentAndGetContent() {
+        val openDoc = IntentRewriter.buildFilePickerSpec(
+            action = IntentRewriter.ACTION_OPEN_DOCUMENT,
+            mimeType = "  application/pdf ",
+            categories = setOf(
+                IntentRewriter.CATEGORY_OPENABLE,
+                IntentRewriter.CATEGORY_DEFAULT,
+                "android.intent.category.BROWSABLE",
+                "com.evil.CUSTOM_CATEGORY"
+            ),
+            incomingExtras = mapOf(
+                IntentRewriter.EXTRA_MIME_TYPES to arrayOf("application/pdf", "  ", "text/plain"),
+                IntentRewriter.EXTRA_ALLOW_MULTIPLE to true,
+                IntentRewriter.EXTRA_LOCAL_ONLY to true,
+                IntentRewriter.EXTRA_TITLE to "ignored-for-open-document.pdf",
+                "com.evil.ARBITRARY_EXTRA" to "injected",
+                "android.intent.extra.STREAM" to "content://com.coloros.filemanager.private/secret"
+            )
+        )
+        assertNotNull(openDoc)
+        openDoc!!
+        assertEquals(IntentRewriter.ACTION_OPEN_DOCUMENT, openDoc.action)
+        assertEquals("application/pdf", openDoc.mimeType)
+        assertEquals(
+            setOf(IntentRewriter.CATEGORY_OPENABLE, IntentRewriter.CATEGORY_DEFAULT),
+            openDoc.categories
+        )
+        assertNull(openDoc.dataUri)
+        assertFalse(openDoc.hasClipData)
+        assertFalse(openDoc.hasSelector)
+        assertEquals(0, openDoc.flags)
+        assertNull(openDoc.title)
+
+        val openDocExtras = openDoc.allowlistedExtras()
+        assertArrayEquals(
+            arrayOf("application/pdf", "text/plain"),
+            openDocExtras[IntentRewriter.EXTRA_MIME_TYPES] as Array<*>
+        )
+        assertEquals(true, openDocExtras[IntentRewriter.EXTRA_ALLOW_MULTIPLE])
+        assertEquals(true, openDocExtras[IntentRewriter.EXTRA_LOCAL_ONLY])
+        assertFalse(openDocExtras.containsKey(IntentRewriter.EXTRA_TITLE))
+        assertFalse(openDocExtras.containsKey("com.evil.ARBITRARY_EXTRA"))
+        assertFalse(openDocExtras.containsKey("android.intent.extra.STREAM"))
+
+        val getContent = IntentRewriter.buildFilePickerSpec(
+            action = IntentRewriter.ACTION_GET_CONTENT,
+            mimeType = "  ",
+            categories = setOf(IntentRewriter.CATEGORY_OPENABLE),
+            incomingExtras = mapOf(
+                IntentRewriter.EXTRA_ALLOW_MULTIPLE to false,
+                IntentRewriter.EXTRA_LOCAL_ONLY to true,
+                "android.intent.extra.INTENT" to "smuggled"
+            )
+        )
+        assertNotNull(getContent)
+        getContent!!
+        assertEquals(IntentRewriter.ACTION_GET_CONTENT, getContent.action)
+        assertEquals("*/*", getContent.mimeType)
+        assertEquals(setOf(IntentRewriter.CATEGORY_OPENABLE), getContent.categories)
+        assertNull(getContent.dataUri)
+        assertFalse(getContent.hasClipData)
+        assertFalse(getContent.hasSelector)
+        assertEquals(0, getContent.flags)
+        assertEquals(mapOf(IntentRewriter.EXTRA_LOCAL_ONLY to true), getContent.allowlistedExtras())
+    }
+
+    @Test
+    fun buildsAllowlistedFilePickerSpecForCreateDocumentAndOpenDocumentTree() {
+        val createDoc = IntentRewriter.buildFilePickerSpec(
+            action = IntentRewriter.ACTION_CREATE_DOCUMENT,
+            mimeType = "text/plain",
+            categories = setOf(IntentRewriter.CATEGORY_OPENABLE),
+            incomingExtras = mapOf(
+                IntentRewriter.EXTRA_TITLE to "  notes.txt  ",
+                IntentRewriter.EXTRA_LOCAL_ONLY to true,
+                "com.evil.EXTRA" to 42
+            )
+        )
+        assertNotNull(createDoc)
+        createDoc!!
+        assertEquals(IntentRewriter.ACTION_CREATE_DOCUMENT, createDoc.action)
+        assertEquals("text/plain", createDoc.mimeType)
+        assertEquals(setOf(IntentRewriter.CATEGORY_OPENABLE), createDoc.categories)
+        assertEquals("notes.txt", createDoc.title)
+        assertTrue(createDoc.localOnly)
+        assertNull(createDoc.dataUri)
+        assertFalse(createDoc.hasClipData)
+        assertFalse(createDoc.hasSelector)
+        assertEquals(0, createDoc.flags)
+        assertEquals(
+            mapOf(
+                IntentRewriter.EXTRA_LOCAL_ONLY to true,
+                IntentRewriter.EXTRA_TITLE to "notes.txt"
+            ),
+            createDoc.allowlistedExtras()
+        )
+
+        val tree = IntentRewriter.buildFilePickerSpec(
+            action = IntentRewriter.ACTION_OPEN_DOCUMENT_TREE,
+            mimeType = "*/*",
+            categories = setOf(
+                IntentRewriter.CATEGORY_OPENABLE,
+                IntentRewriter.CATEGORY_DEFAULT,
+                "android.intent.category.BROWSABLE"
+            ),
+            incomingExtras = mapOf(
+                IntentRewriter.EXTRA_MIME_TYPES to arrayOf("application/pdf"),
+                IntentRewriter.EXTRA_LOCAL_ONLY to true,
+                IntentRewriter.EXTRA_TITLE to "should-drop",
+                "com.evil.EXTRA" to "drop"
+            )
+        )
+        assertNotNull(tree)
+        tree!!
+        assertEquals(IntentRewriter.ACTION_OPEN_DOCUMENT_TREE, tree.action)
+        assertNull(tree.mimeType)
+        assertEquals(setOf(IntentRewriter.CATEGORY_DEFAULT), tree.categories)
+        assertNull(tree.extraMimeTypes)
+        assertNull(tree.title)
+        assertTrue(tree.localOnly)
+        assertNull(tree.dataUri)
+        assertFalse(tree.hasClipData)
+        assertFalse(tree.hasSelector)
+        assertEquals(0, tree.flags)
+        assertEquals(mapOf(IntentRewriter.EXTRA_LOCAL_ONLY to true), tree.allowlistedExtras())
+    }
+
+    @Test
+    fun rejectsUnsupportedActionsAndDropsWrongTypedFilePickerExtras() {
+        assertNull(IntentRewriter.buildFilePickerSpec(null))
+        assertNull(IntentRewriter.buildFilePickerSpec("android.intent.action.VIEW"))
+        assertNull(IntentRewriter.buildFilePickerSpec(IntentRewriter.ACTION_PICK_IMAGES))
+
+        val wrongTyped = IntentRewriter.buildFilePickerSpec(
+            action = IntentRewriter.ACTION_CREATE_DOCUMENT,
+            mimeType = null,
+            categories = null,
+            incomingExtras = mapOf(
+                IntentRewriter.EXTRA_MIME_TYPES to "application/pdf",
+                IntentRewriter.EXTRA_ALLOW_MULTIPLE to "true",
+                IntentRewriter.EXTRA_LOCAL_ONLY to 1,
+                IntentRewriter.EXTRA_TITLE to 12345,
+                "com.evil.EXTRA" to "value"
+            )
+        )
+        assertNotNull(wrongTyped)
+        wrongTyped!!
+        assertEquals("*/*", wrongTyped.mimeType)
+        assertTrue(wrongTyped.categories.isEmpty())
+        assertNull(wrongTyped.extraMimeTypes)
+        assertFalse(wrongTyped.allowMultiple)
+        assertFalse(wrongTyped.localOnly)
+        assertNull(wrongTyped.title)
+        assertTrue(wrongTyped.allowlistedExtras().isEmpty())
+
+        val mixedArray = IntentRewriter.buildFilePickerSpec(
+            action = IntentRewriter.ACTION_OPEN_DOCUMENT,
+            mimeType = "*/*",
+            incomingExtras = mapOf(
+                IntentRewriter.EXTRA_MIME_TYPES to arrayOf<Any>("application/pdf", 123)
+            )
+        )
+        assertNotNull(mixedArray)
+        assertNull(mixedArray!!.extraMimeTypes)
     }
 }

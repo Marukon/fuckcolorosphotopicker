@@ -99,6 +99,59 @@ data class AospPickerIntentSpec(
     }
 }
 
+data class FilePickerIntentSpec(
+    val action: String,
+    val mimeType: String? = null,
+    val categories: Set<String> = emptySet(),
+    val extraMimeTypes: Array<String>? = null,
+    val allowMultiple: Boolean = false,
+    val localOnly: Boolean = false,
+    val title: String? = null
+) {
+    val dataUri: String? = null
+    val hasClipData: Boolean = false
+    val hasSelector: Boolean = false
+    val flags: Int = 0
+
+    fun allowlistedExtras(): Map<String, Any> = buildMap {
+        if (extraMimeTypes != null) {
+            put(IntentRewriter.EXTRA_MIME_TYPES, extraMimeTypes)
+        }
+        if (allowMultiple) {
+            put(IntentRewriter.EXTRA_ALLOW_MULTIPLE, true)
+        }
+        if (localOnly) {
+            put(IntentRewriter.EXTRA_LOCAL_ONLY, true)
+        }
+        if (title != null) {
+            put(IntentRewriter.EXTRA_TITLE, title)
+        }
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is FilePickerIntentSpec) return false
+        return action == other.action &&
+            mimeType == other.mimeType &&
+            categories == other.categories &&
+            extraMimeTypes.contentEquals(other.extraMimeTypes) &&
+            allowMultiple == other.allowMultiple &&
+            localOnly == other.localOnly &&
+            title == other.title
+    }
+
+    override fun hashCode(): Int {
+        var result = action.hashCode()
+        result = 31 * result + (mimeType?.hashCode() ?: 0)
+        result = 31 * result + categories.hashCode()
+        result = 31 * result + (extraMimeTypes?.contentHashCode() ?: 0)
+        result = 31 * result + allowMultiple.hashCode()
+        result = 31 * result + localOnly.hashCode()
+        result = 31 * result + (title?.hashCode() ?: 0)
+        return result
+    }
+}
+
 object IntentRewriter {
     const val ACTION_PICK_IMAGES = "android.provider.action.PICK_IMAGES"
     const val ACTION_GET_CONTENT = "android.intent.action.GET_CONTENT"
@@ -108,10 +161,12 @@ object IntentRewriter {
     const val ACTION_CREATE_DOCUMENT = "android.intent.action.CREATE_DOCUMENT"
 
     const val CATEGORY_OPENABLE = "android.intent.category.OPENABLE"
+    const val CATEGORY_DEFAULT = "android.intent.category.DEFAULT"
 
     const val EXTRA_MIME_TYPES = "android.intent.extra.MIME_TYPES"
     const val EXTRA_ALLOW_MULTIPLE = "android.intent.extra.ALLOW_MULTIPLE"
     const val EXTRA_LOCAL_ONLY = "android.intent.extra.LOCAL_ONLY"
+    const val EXTRA_TITLE = "android.intent.extra.TITLE"
     const val EXTRA_PICK_IMAGES_MAX = "android.provider.extra.PICK_IMAGES_MAX"
     const val EXTRA_PICK_IMAGES_LAUNCH_TAB = "android.provider.extra.PICK_IMAGES_LAUNCH_TAB"
     const val EXTRA_PICK_IMAGES_ACCENT_COLOR = "android.provider.extra.PICK_IMAGES_ACCENT_COLOR"
@@ -136,6 +191,18 @@ object IntentRewriter {
         EXTRA_PICK_IMAGES_LAUNCH_TAB,
         EXTRA_PICK_IMAGES_ACCENT_COLOR,
         EXTRA_PICK_IMAGES_IN_ORDER
+    )
+
+    val FILE_PICKER_OPTION_EXTRA_KEYS = setOf(
+        EXTRA_MIME_TYPES,
+        EXTRA_ALLOW_MULTIPLE,
+        EXTRA_LOCAL_ONLY,
+        EXTRA_TITLE
+    )
+
+    private val FILE_PICKER_SAFE_CATEGORIES = setOf(
+        CATEGORY_OPENABLE,
+        CATEGORY_DEFAULT
     )
 
     private val MEDIA_BOTH = arrayOf("image/*", "video/*")
@@ -283,8 +350,68 @@ object IntentRewriter {
         )
     }
 
+    fun buildFilePickerSpec(
+        action: String?,
+        mimeType: String? = null,
+        categories: Set<String>? = null,
+        incomingExtras: Map<String, Any?> = emptyMap()
+    ): FilePickerIntentSpec? {
+        if (action == null || !isFilePickerAction(action)) return null
+
+        val isTree = action == ACTION_OPEN_DOCUMENT_TREE
+        val normalizedMime = if (isTree) {
+            null
+        } else {
+            mimeType?.trim()?.takeIf { it.isNotEmpty() } ?: "*/*"
+        }
+
+        val safeCategories = buildSet {
+            categories?.forEach { category ->
+                if (category in FILE_PICKER_SAFE_CATEGORIES) {
+                    if (!isTree || category != CATEGORY_OPENABLE) {
+                        add(category)
+                    }
+                }
+            }
+        }
+
+        val cleanedExtraMimes = if (isTree) {
+            null
+        } else {
+            val rawExtraMimes = incomingExtras[EXTRA_MIME_TYPES]
+            (rawExtraMimes as? Array<*>)
+                ?.takeIf { arr -> arr.all { it is String } }
+                ?.map { (it as String).trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.takeIf { it.isNotEmpty() }
+                ?.toTypedArray()
+        }
+
+        val allowMultiple = (incomingExtras[EXTRA_ALLOW_MULTIPLE] as? Boolean) == true
+        val localOnly = (incomingExtras[EXTRA_LOCAL_ONLY] as? Boolean) == true
+        val title = if (action == ACTION_CREATE_DOCUMENT) {
+            (incomingExtras[EXTRA_TITLE] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
+
+        return FilePickerIntentSpec(
+            action = action,
+            mimeType = normalizedMime,
+            categories = safeCategories,
+            extraMimeTypes = cleanedExtraMimes,
+            allowMultiple = allowMultiple,
+            localOnly = localOnly,
+            title = title
+        )
+    }
+
     fun stripUriGrantFlags(flags: Int): Int {
         return flags and URI_GRANT_FLAGS.inv()
+    }
+
+    fun sanitizeNestedChooserFlags(flags: Int): Int {
+        return flags and (FLAG_ACTIVITY_NEW_TASK or URI_GRANT_FLAGS).inv()
     }
 
     fun sanitizeForwardFlags(flags: Int): Int {
