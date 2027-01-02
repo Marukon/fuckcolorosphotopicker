@@ -291,14 +291,7 @@ class PhotoPickerHookEntry : XposedModule() {
     private fun forwardAndFinish(activity: Activity, target: Intent?, sourceTag: String) {
         if (target == null || activity.isFinishing) return
         try {
-            target.addFlags(Intent.FLAG_ACTIVITY_FORWARD_RESULT)
-            target.removeFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
-                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
-                    Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
-            )
+            target.flags = IntentRewriter.sanitizeForwardFlags(target.flags)
             check(target.selector == null) { "Refusing to forward Intent with non-null selector" }
             check(target.clipData == null) { "Refusing to forward Intent with non-null clipData" }
             activity.startActivity(target)
@@ -369,12 +362,7 @@ class PhotoPickerHookEntry : XposedModule() {
         dest.setDataAndType(src.data, src.type)
         dest.selector = null
         dest.clipData = null
-        dest.removeFlags(
-            Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
-                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
-                Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
-        )
+        dest.flags = IntentRewriter.stripUriGrantFlags(dest.flags)
         dest.component = src.component
         dest.`package` = src.`package`
         dest.categories?.toList()?.forEach { dest.removeCategory(it) }
