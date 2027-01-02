@@ -85,9 +85,11 @@ jobs:
           else
             TAG="v${VERSION_NAME}"
           fi
+          LSP_TAG="${VERSION_CODE}-${VERSION_NAME}"
           APK_NAME="FuckColorOSPicker-${TAG}.apk"
           cp "$apk" "./${APK_NAME}"
           echo "TAG_NAME=$TAG" >> "$GITHUB_OUTPUT"
+          echo "LSP_TAG=$LSP_TAG" >> "$GITHUB_OUTPUT"
           echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_OUTPUT"
           echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_OUTPUT"
           echo "APK_FILE=./${APK_NAME}" >> "$GITHUB_OUTPUT"
@@ -118,11 +120,12 @@ jobs:
               --notes "${NOTES}"
           fi
 
-      - name: Optional Publish to Xposed-Modules-Repo
+      - name: Sync Metadata & Publish Release to Xposed-Modules-Repo
         env:
           LSP_REPO_TOKEN: ${{ secrets.LSP_REPO_TOKEN }}
           GH_TOKEN: ${{ secrets.LSP_REPO_TOKEN }}
           TAG: ${{ steps.meta.outputs.TAG_NAME }}
+          LSP_TAG: ${{ steps.meta.outputs.LSP_TAG }}
           TITLE: ${{ inputs.release_title }}
           NOTES: ${{ inputs.release_notes }}
           VERSION_CODE: ${{ steps.meta.outputs.VERSION_CODE }}
@@ -131,19 +134,41 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "${LSP_REPO_TOKEN:-}" ]]; then
-            echo "LSP_REPO_TOKEN is not set; skipping Xposed-Modules-Repo publish."
+            echo "LSP_REPO_TOKEN is not set; skipping Xposed-Modules-Repo sync and publish."
             exit 0
           fi
           TARGET_REPO="Xposed-Modules-Repo/io.github.marukon.fuckcolorosphotopicker"
+
+          sync_dir=$(mktemp -d)
+          trap 'rm -rf "$sync_dir"' EXIT
+          git clone "https://x-access-token:${LSP_REPO_TOKEN}@github.com/${TARGET_REPO}.git" "$sync_dir"
+          cp "$GITHUB_WORKSPACE/README.md" "$sync_dir/README.md"
+          cp "$GITHUB_WORKSPACE/SCOPE" "$sync_dir/SCOPE"
+          cp "$GITHUB_WORKSPACE/SUMMARY" "$sync_dir/SUMMARY"
+          (
+            cd "$sync_dir"
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add README.md SCOPE SUMMARY
+            if ! git diff --cached --quiet; then
+              git commit -m "Sync metadata (README.md, SCOPE, SUMMARY) for ${TAG}"
+              git push origin HEAD:main
+            else
+              echo "Metadata files in ${TARGET_REPO} are already up to date."
+            fi
+          )
+
           TITLE="${TITLE:-FuckColorOSPicker ${TAG}}"
           if [[ -z "$NOTES" ]]; then
             NOTES="Release ${TAG} (versionCode ${VERSION_CODE}) for FuckColorOSPicker (LibXposed API 102)."
           fi
-          if gh release view "${TAG}" --repo "${TARGET_REPO}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" "${APK_FILE}#${APK_NAME}" --repo "${TARGET_REPO}" --clobber
+          if gh release view "${LSP_TAG}" --repo "${TARGET_REPO}" >/dev/null 2>&1; then
+            gh release upload "${LSP_TAG}" "${APK_FILE}#${APK_NAME}" --repo "${TARGET_REPO}" --clobber
+            gh release edit "${LSP_TAG}" --repo "${TARGET_REPO}" --title "${TITLE}" --notes "${NOTES}"
           else
-            gh release create "${TAG}" "${APK_FILE}#${APK_NAME}" \
+            gh release create "${LSP_TAG}" "${APK_FILE}#${APK_NAME}" \
               --repo "${TARGET_REPO}" \
+              --target main \
               --title "${TITLE}" \
               --notes "${NOTES}"
           fi
