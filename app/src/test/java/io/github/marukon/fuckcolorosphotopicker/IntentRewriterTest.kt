@@ -284,4 +284,119 @@ class IntentRewriterTest {
         assertEquals(IntentRewriter.FLAG_ACTIVITY_FORWARD_RESULT, forwarded and IntentRewriter.FLAG_ACTIVITY_FORWARD_RESULT)
         assertEquals(benignFlag, forwarded and benignFlag)
     }
+
+    private fun extractFromMap(raw: Map<String, Any?>): Map<String, Any?> {
+        return IntentRewriter.extractAospPickerOptionExtras(
+            containsKey = raw::containsKey,
+            getInt = { key, default -> raw[key] as? Int ?: default },
+            getLong = { key, default -> raw[key] as? Long ?: default },
+            getBoolean = { key, default -> raw[key] as? Boolean ?: default }
+        )
+    }
+
+    @Test
+    fun extractsTypedAospPickerOptionExtrasForValidAndBoundaryValues() {
+        val extracted = extractFromMap(
+            mapOf(
+                IntentRewriter.EXTRA_PICK_IMAGES_MAX to 5,
+                IntentRewriter.EXTRA_PICK_IMAGES_LAUNCH_TAB to 1,
+                IntentRewriter.EXTRA_PICK_IMAGES_ACCENT_COLOR to 0xFF1A73E8L,
+                IntentRewriter.EXTRA_PICK_IMAGES_IN_ORDER to true,
+                "com.evil.ARBITRARY_EXTRA" to "ignored"
+            )
+        )
+        assertEquals(5, extracted[IntentRewriter.EXTRA_PICK_IMAGES_MAX])
+        assertEquals(1, extracted[IntentRewriter.EXTRA_PICK_IMAGES_LAUNCH_TAB])
+        assertEquals(0xFF1A73E8L, extracted[IntentRewriter.EXTRA_PICK_IMAGES_ACCENT_COLOR])
+        assertEquals(true, extracted[IntentRewriter.EXTRA_PICK_IMAGES_IN_ORDER])
+        assertFalse(extracted.containsKey("com.evil.ARBITRARY_EXTRA"))
+
+        val probeDefaultMatches = extractFromMap(
+            mapOf(
+                IntentRewriter.EXTRA_PICK_IMAGES_MAX to 0,
+                IntentRewriter.EXTRA_PICK_IMAGES_LAUNCH_TAB to 1,
+                IntentRewriter.EXTRA_PICK_IMAGES_ACCENT_COLOR to 0L,
+                IntentRewriter.EXTRA_PICK_IMAGES_IN_ORDER to false
+            )
+        )
+        assertEquals(0, probeDefaultMatches[IntentRewriter.EXTRA_PICK_IMAGES_MAX])
+        assertEquals(1, probeDefaultMatches[IntentRewriter.EXTRA_PICK_IMAGES_LAUNCH_TAB])
+        assertEquals(0L, probeDefaultMatches[IntentRewriter.EXTRA_PICK_IMAGES_ACCENT_COLOR])
+        assertEquals(false, probeDefaultMatches[IntentRewriter.EXTRA_PICK_IMAGES_IN_ORDER])
+
+        val altProbeDefaultMatches = extractFromMap(
+            mapOf(
+                IntentRewriter.EXTRA_PICK_IMAGES_MAX to 1,
+                IntentRewriter.EXTRA_PICK_IMAGES_LAUNCH_TAB to 0,
+                IntentRewriter.EXTRA_PICK_IMAGES_ACCENT_COLOR to 1L,
+                IntentRewriter.EXTRA_PICK_IMAGES_IN_ORDER to true
+            )
+        )
+        assertEquals(1, altProbeDefaultMatches[IntentRewriter.EXTRA_PICK_IMAGES_MAX])
+        assertEquals(0, altProbeDefaultMatches[IntentRewriter.EXTRA_PICK_IMAGES_LAUNCH_TAB])
+        assertEquals(1L, altProbeDefaultMatches[IntentRewriter.EXTRA_PICK_IMAGES_ACCENT_COLOR])
+        assertEquals(true, altProbeDefaultMatches[IntentRewriter.EXTRA_PICK_IMAGES_IN_ORDER])
+    }
+
+    @Test
+    fun omitsMissingNullAndWrongTypedAospPickerOptionExtras() {
+        val missing = extractFromMap(emptyMap())
+        assertTrue(missing.isEmpty())
+
+        val nulls = extractFromMap(
+            mapOf(
+                IntentRewriter.EXTRA_PICK_IMAGES_MAX to null,
+                IntentRewriter.EXTRA_PICK_IMAGES_LAUNCH_TAB to null,
+                IntentRewriter.EXTRA_PICK_IMAGES_ACCENT_COLOR to null,
+                IntentRewriter.EXTRA_PICK_IMAGES_IN_ORDER to null
+            )
+        )
+        assertTrue(nulls.isEmpty())
+
+        val wrongTyped = extractFromMap(
+            mapOf(
+                IntentRewriter.EXTRA_PICK_IMAGES_MAX to "5",
+                IntentRewriter.EXTRA_PICK_IMAGES_LAUNCH_TAB to true,
+                IntentRewriter.EXTRA_PICK_IMAGES_ACCENT_COLOR to 0x123456,
+                IntentRewriter.EXTRA_PICK_IMAGES_IN_ORDER to "true"
+            )
+        )
+        assertTrue(wrongTyped.isEmpty())
+
+        val mediaSpec = IntentRewriter.resolveMediaSpec(
+            action = IntentRewriter.ACTION_PICK_IMAGES,
+            mimeType = null,
+            extraMimeTypes = null
+        )
+        val spec = IntentRewriter.buildAospPickerSpec(
+            action = IntentRewriter.ACTION_PICK_IMAGES,
+            mediaSpec = mediaSpec,
+            allowMultiple = false,
+            localOnly = false,
+            incomingExtras = wrongTyped
+        )
+        assertNull(spec.pickImagesMax)
+        assertNull(spec.pickImagesLaunchTab)
+        assertNull(spec.pickImagesAccentColor)
+        assertNull(spec.pickImagesInOrder)
+    }
+
+    @Test
+    fun isolatesExceptionsPerKeyDuringTypedExtraExtraction() {
+        val extracted = IntentRewriter.extractAospPickerOptionExtras(
+            containsKey = { true },
+            getInt = { key, default ->
+                if (key == IntentRewriter.EXTRA_PICK_IMAGES_MAX) {
+                    throw RuntimeException("simulated unparcel error")
+                }
+                if (key == IntentRewriter.EXTRA_PICK_IMAGES_LAUNCH_TAB) 2 else default
+            },
+            getLong = { _, _ -> 0xFF00FF00L },
+            getBoolean = { _, _ -> true }
+        )
+        assertFalse(extracted.containsKey(IntentRewriter.EXTRA_PICK_IMAGES_MAX))
+        assertEquals(2, extracted[IntentRewriter.EXTRA_PICK_IMAGES_LAUNCH_TAB])
+        assertEquals(0xFF00FF00L, extracted[IntentRewriter.EXTRA_PICK_IMAGES_ACCENT_COLOR])
+        assertEquals(true, extracted[IntentRewriter.EXTRA_PICK_IMAGES_IN_ORDER])
+    }
 }
