@@ -292,7 +292,15 @@ class PhotoPickerHookEntry : XposedModule() {
         if (target == null || activity.isFinishing) return
         try {
             target.addFlags(Intent.FLAG_ACTIVITY_FORWARD_RESULT)
-            target.removeFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            target.removeFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+            )
+            check(target.selector == null) { "Refusing to forward Intent with non-null selector" }
+            check(target.clipData == null) { "Refusing to forward Intent with non-null clipData" }
             activity.startActivity(target)
             activity.finish()
             suppressTransition(activity)
@@ -359,6 +367,14 @@ class PhotoPickerHookEntry : XposedModule() {
     private fun applyIntentRewrite(dest: Intent, src: Intent) {
         dest.action = src.action
         dest.setDataAndType(src.data, src.type)
+        dest.selector = null
+        dest.clipData = null
+        dest.removeFlags(
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+        )
         dest.component = src.component
         dest.`package` = src.`package`
         dest.categories?.toList()?.forEach { dest.removeCategory(it) }
@@ -413,7 +429,7 @@ class PhotoPickerHookEntry : XposedModule() {
         val mediaSpec = IntentRewriter.resolveMediaSpec(action, mime, extraMimes)
         val candidate = when (effectiveMode) {
             PickerMode.DISABLED -> null
-            PickerMode.AOSP_PICKER -> buildAospPickerIntent(incoming, action, mediaSpec, allowMultiple, pm)
+            PickerMode.AOSP_PICKER -> buildAospPickerIntent(incoming, action, mediaSpec, allowMultiple, localOnly, pm)
             PickerMode.GOOGLE_PHOTOS -> buildGooglePhotosIntent(mediaSpec, allowMultiple, localOnly, pm)
             PickerMode.ASK_EVERY_TIME -> buildPhotoChooserIntent(mediaSpec, allowMultiple, localOnly)
         }
@@ -516,50 +532,65 @@ class PhotoPickerHookEntry : XposedModule() {
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun extractAospPickerOptionExtras(incoming: Intent): Map<String, Any?> {
+        val bundle = runCatching { incoming.extras }.getOrNull() ?: return emptyMap()
+        val result = HashMap<String, Any?>(IntentRewriter.AOSP_PICKER_OPTION_EXTRA_KEYS.size)
+        for (key in IntentRewriter.AOSP_PICKER_OPTION_EXTRA_KEYS) {
+            runCatching {
+                if (bundle.containsKey(key)) {
+                    result[key] = bundle.get(key)
+                }
+            }
+        }
+        return result
+    }
+
     private fun buildAospPickerIntent(
         incoming: Intent,
         action: String?,
         mediaSpec: ResolvedMediaSpec,
         allowMultiple: Boolean,
+        localOnly: Boolean,
         pm: PackageManager
     ): Intent {
-        val isGetContent = action == IntentRewriter.ACTION_GET_CONTENT
-        val isPick = action == IntentRewriter.ACTION_PICK
-        val targetAction = when {
-            isGetContent -> IntentRewriter.ACTION_GET_CONTENT
-            isPick -> IntentRewriter.ACTION_PICK_IMAGES
-            else -> action ?: IntentRewriter.ACTION_PICK_IMAGES
-        }
-        val targetCls = if (isGetContent) {
-            ConfigManager.AOSP_GET_CONTENT_ACTIVITY_CLS
-        } else {
-            ConfigManager.AOSP_PICKER_ACTIVITY_CLS
+        val spec = IntentRewriter.buildAospPickerSpec(
+            action = action,
+            mediaSpec = mediaSpec,
+            allowMultiple = allowMultiple,
+            localOnly = localOnly,
+            incomingExtras = extractAospPickerOptionExtras(incoming)
+        )
+
+        fun baseIntent(): Intent = Intent(spec.action).apply {
+            type = spec.mimeType
+            spec.categories.forEach { addCategory(it) }
+            if (spec.extraMimeTypes != null) {
+                putExtra(Intent.EXTRA_MIME_TYPES, spec.extraMimeTypes)
+            }
+            if (spec.allowMultiple) {
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            }
+            if (spec.localOnly) {
+                putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+            }
+            spec.pickImagesMax?.let { putExtra(IntentRewriter.EXTRA_PICK_IMAGES_MAX, it) }
+            spec.pickImagesLaunchTab?.let { putExtra(IntentRewriter.EXTRA_PICK_IMAGES_LAUNCH_TAB, it) }
+            spec.pickImagesAccentColor?.let { putExtra(IntentRewriter.EXTRA_PICK_IMAGES_ACCENT_COLOR, it) }
+            spec.pickImagesInOrder?.let { putExtra(IntentRewriter.EXTRA_PICK_IMAGES_IN_ORDER, it) }
         }
 
-        val explicit = Intent(incoming).apply {
-            this.action = targetAction
-            if (isPick) {
-                setDataAndType(null, mediaSpec.mimeType)
-                if (mediaSpec.extraMimeTypes != null) {
-                    putExtra(Intent.EXTRA_MIME_TYPES, mediaSpec.extraMimeTypes)
-                }
-                if (allowMultiple) {
-                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                }
-            } else if (isGetContent && type.isNullOrBlank()) {
-                type = mediaSpec.mimeType
-            }
-            component = ComponentName(ConfigManager.AOSP_MEDIA_MODULE_PKG, targetCls)
-            `package` = ConfigManager.AOSP_MEDIA_MODULE_PKG
+        val explicit = baseIntent().apply {
+            component = ComponentName(spec.targetPackage, spec.targetClass)
+            `package` = spec.targetPackage
         }
 
         if (explicit.resolveActivity(pm) != null) {
             return explicit
         }
 
-        return Intent(explicit).apply {
-            component = null
-            `package` = ConfigManager.AOSP_MEDIA_MODULE_PKG
+        return baseIntent().apply {
+            `package` = spec.targetPackage
         }
     }
 
