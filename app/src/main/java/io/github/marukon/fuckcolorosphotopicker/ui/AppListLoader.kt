@@ -26,8 +26,9 @@ object AppListLoader {
 
     suspend fun loadInstalledApps(context: Context): List<InstalledAppItem> = withContext(Dispatchers.IO) {
         val pm = context.packageManager
-        val apps = runCatching {
-            pm.getInstalledApplications(PackageManager.MATCH_META_DATA)
+        val apps: List<ApplicationInfo> = runCatching {
+            @Suppress("DEPRECATION")
+            pm.getInstalledApplications(0)
         }.getOrDefault(emptyList())
 
         val collator = Collator.getInstance(Locale.getDefault())
