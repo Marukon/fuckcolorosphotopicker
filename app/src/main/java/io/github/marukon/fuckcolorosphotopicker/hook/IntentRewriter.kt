@@ -197,18 +197,26 @@ object IntentRewriter {
     fun shouldInterceptFilePicker(
         action: String?,
         config: PickerConfig,
-        bypass: Boolean = false
+        bypass: Boolean = false,
+        callerPackage: String? = null
     ): Boolean {
         if (bypass || !isFilePickerAction(action)) return false
-        return config.resolvedFileMode() != FilePickerMode.DISABLED || config.debugLog
+        return config.resolvedFileModeForApp(callerPackage) != FilePickerMode.DISABLED || config.debugLog
     }
 
     fun shouldBlockSystemFileManagerHijack(
         config: PickerConfig,
-        bypass: Boolean = false
+        bypass: Boolean = false,
+        callerPackage: String? = null
     ): Boolean {
         if (bypass) return false
-        return config.resolvedFileMode() == FilePickerMode.AOSP_DOCUMENTSUI
+        if (!callerPackage.isNullOrBlank()) {
+            return config.resolvedFileModeForApp(callerPackage) == FilePickerMode.AOSP_DOCUMENTSUI
+        }
+        if (config.resolvedFileMode() != FilePickerMode.AOSP_DOCUMENTSUI) {
+            return false
+        }
+        return !config.hasNonDocumentsUiFileOverrides()
     }
 
     fun shouldAllowMultiple(pickImagesMax: Int?): Boolean {
@@ -296,7 +304,7 @@ object IntentRewriter {
         return config.resolvedModeForApp(callerPackage) == PickerMode.DISABLED
     }
 
-    fun isFileRedirectDisabled(config: PickerConfig): Boolean {
-        return config.resolvedFileMode() == FilePickerMode.DISABLED
+    fun isFileRedirectDisabled(config: PickerConfig, callerPackage: String? = null): Boolean {
+        return config.resolvedFileModeForApp(callerPackage) == FilePickerMode.DISABLED
     }
 }

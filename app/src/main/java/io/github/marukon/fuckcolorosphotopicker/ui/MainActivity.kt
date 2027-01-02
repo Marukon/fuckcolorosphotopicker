@@ -5,6 +5,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -12,8 +13,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,42 +26,34 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -72,8 +63,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -81,10 +70,15 @@ import androidx.compose.ui.unit.dp
 import io.github.libxposed.service.XposedService
 import io.github.marukon.fuckcolorosphotopicker.BuildConfig
 import io.github.marukon.fuckcolorosphotopicker.PickerApp
+import io.github.marukon.fuckcolorosphotopicker.data.BackupImportResult
 import io.github.marukon.fuckcolorosphotopicker.data.ConfigManager
 import io.github.marukon.fuckcolorosphotopicker.data.FilePickerMode
 import io.github.marukon.fuckcolorosphotopicker.data.PickerConfig
 import io.github.marukon.fuckcolorosphotopicker.data.PickerMode
+import java.io.ByteArrayOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private enum class HomeTab(val label: String) {
     PHOTO("照片拦截"),
@@ -457,6 +451,8 @@ private fun MainScaffold(
                     snapshot = snapshot,
                     config = config,
                     availability = availability,
+                    installedApps = installedApps,
+                    appsLoading = appsLoading,
                     testSummary = fileTestSummary,
                     onConfigChange = onConfigChange,
                     onRequestFileScopes = {
@@ -492,7 +488,6 @@ private fun MainScaffold(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PhotoInterceptionPage(
     snapshot: ServiceSnapshot,
@@ -509,26 +504,31 @@ private fun PhotoInterceptionPage(
     var searchQuery by remember { mutableStateOf("") }
     var onlyConfigured by remember { mutableStateOf(false) }
     var showSystemApps by remember { mutableStateOf(false) }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedPackages by remember { mutableStateOf<Set<String>>(emptySet()) }
     var editingApp by remember { mutableStateOf<InstalledAppItem?>(null) }
+    var showBatchSheet by remember { mutableStateOf(false) }
+    var showClearDialog by remember { mutableStateOf(false) }
 
     val configuredCount = config.perAppPhotoModes.size
     val filteredApps = remember(installedApps, searchQuery, onlyConfigured, showSystemApps, config.perAppPhotoModes) {
-        val q = searchQuery.trim().lowercase()
-        installedApps.asSequence()
-            .filter { item ->
-                val hasRule = config.perAppPhotoModes.containsKey(item.packageName)
-                if (onlyConfigured && !hasRule) return@filter false
-                if (!showSystemApps && item.isSystem && !hasRule) return@filter false
-                if (q.isNotEmpty()) {
-                    item.label.lowercase().contains(q) || item.packageName.lowercase().contains(q)
-                } else {
-                    true
-                }
-            }
-            .sortedWith(
-                compareByDescending<InstalledAppItem> { config.perAppPhotoModes.containsKey(it.packageName) }
+        filterAppsForRules(
+            installedApps = installedApps,
+            configuredPackages = config.perAppPhotoModes.keys,
+            searchQuery = searchQuery,
+            onlyConfigured = onlyConfigured,
+            showSystemApps = showSystemApps
+        )
+    }
+    val photoModeOptions = remember {
+        PickerMode.entries.map { mode ->
+            ModeOption(
+                value = mode,
+                label = mode.label,
+                shortLabel = mode.shortLabel,
+                description = mode.description
             )
-            .toList()
+        }
     }
 
     LazyColumn(
@@ -672,335 +672,109 @@ private fun PhotoInterceptionPage(
             }
         }
 
-        item(key = "per_app_header") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    SectionTitle("按应用配置")
-                    StatusPill(
-                        text = "已设 $configuredCount 个",
-                        containerColor = if (configuredCount > 0) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant
-                        },
-                        contentColor = if (configuredCount > 0) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                    )
+        perAppRulesSection(
+            keyPrefix = "photo",
+            configuredCount = configuredCount,
+            appsLoading = appsLoading,
+            hasInstalledApps = installedApps.isNotEmpty(),
+            filteredApps = filteredApps,
+            searchQuery = searchQuery,
+            onSearchQueryChange = { searchQuery = it },
+            onlyConfigured = onlyConfigured,
+            onOnlyConfiguredChange = { onlyConfigured = it },
+            showSystemApps = showSystemApps,
+            onShowSystemAppsChange = { showSystemApps = it },
+            selectionMode = selectionMode,
+            onToggleSelectionMode = {
+                selectionMode = !selectionMode
+                if (!selectionMode) {
+                    selectedPackages = emptySet()
                 }
-                if (configuredCount > 0) {
-                    TextButton(
-                        onClick = { onConfigChange(config.copy(perAppPhotoModes = emptyMap()), true) },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.DeleteOutline,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "清空规则",
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+            },
+            selectedPackages = selectedPackages,
+            onToggleSelectPackage = { pkg ->
+                selectedPackages = if (pkg in selectedPackages) {
+                    selectedPackages - pkg
+                } else {
+                    selectedPackages + pkg
                 }
-            }
-        }
-
-        item(key = "per_app_search") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    placeholder = {
-                        Text(
-                            text = "搜索应用名或包名",
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(imageVector = Icons.Rounded.Search, contentDescription = null)
-                    },
-                    trailingIcon = {
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { searchQuery = "" }) {
-                                Icon(imageVector = Icons.Rounded.Close, contentDescription = null)
-                            }
-                        }
-                    }
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilterChip(
-                        selected = !onlyConfigured,
-                        onClick = { onlyConfigured = false },
-                        label = {
-                            Text(
-                                text = "全部应用",
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    )
-                    FilterChip(
-                        selected = onlyConfigured,
-                        onClick = { onlyConfigured = true },
-                        label = {
-                            Text(
-                                text = "仅已配置",
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    )
-                    FilterChip(
-                        selected = showSystemApps,
-                        onClick = { showSystemApps = !showSystemApps },
-                        label = {
-                            Text(
-                                text = "系统应用",
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    )
+            },
+            onToggleSelectAllVisible = {
+                val visiblePkgs = filteredApps.map { it.packageName }.toSet()
+                val allSelected = visiblePkgs.isNotEmpty() && visiblePkgs.all { it in selectedPackages }
+                selectedPackages = if (allSelected) {
+                    selectedPackages - visiblePkgs
+                } else {
+                    selectedPackages + visiblePkgs
                 }
-            }
-        }
-
-        if (appsLoading) {
-            item(key = "apps_loading") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 24.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator(modifier = Modifier.size(28.dp))
-                }
-            }
-        } else if (filteredApps.isEmpty()) {
-            item(key = "apps_empty") {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = if (onlyConfigured) "暂无单独配置的应用" else "未找到匹配的应用",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-        } else {
-            itemsIndexed(
-                items = filteredApps,
-                key = { _, app -> app.packageName }
-            ) { index, app ->
-                val overrideMode = config.appOverrideMode(app.packageName)
-                AppRuleRowCard(
-                    app = app,
-                    overrideMode = overrideMode,
-                    isFirst = index == 0,
-                    isLast = index == filteredApps.lastIndex,
-                    onClick = { editingApp = app }
-                )
-            }
-        }
+            },
+            onClearSelection = { selectedPackages = emptySet() },
+            onOpenBatchSheet = { showBatchSheet = true },
+            onRequestClearRules = { showClearDialog = true },
+            overrideShortLabelForApp = { pkg -> config.appOverrideMode(pkg)?.shortLabel },
+            onClickApp = { app -> editingApp = app }
+        )
 
         item(key = "photo_bottom_spacer") {
             Spacer(modifier = Modifier.height(8.dp))
         }
     }
 
+    if (showClearDialog) {
+        ClearRulesConfirmDialog(
+            ruleTypeLabel = "照片拦截",
+            ruleCount = configuredCount,
+            onConfirm = {
+                onConfigChange(config.copy(perAppPhotoModes = emptyMap()), true)
+                showClearDialog = false
+            },
+            onDismiss = { showClearDialog = false }
+        )
+    }
+
     val targetApp = editingApp
     if (targetApp != null) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        val currentOverride = config.appOverrideMode(targetApp.packageName)
-        ModalBottomSheet(
-            onDismissRequest = { editingApp = null },
-            sheetState = sheetState
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = targetApp.label,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = targetApp.packageName,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp)
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        RadioOptionRow(
-                            title = "跟随全局默认",
-                            subtitle = "当前默认：${config.resolvedMode().shortLabel}",
-                            selected = currentOverride == null,
-                            onSelect = {
-                                onConfigChange(config.withAppPhotoMode(targetApp.packageName, null), true)
-                                editingApp = null
-                            }
-                        )
-                        PickerMode.entries.forEach { mode ->
-                            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-                            RadioOptionRow(
-                                title = mode.label,
-                                subtitle = mode.description,
-                                selected = currentOverride == mode,
-                                onSelect = {
-                                    onConfigChange(config.withAppPhotoMode(targetApp.packageName, mode), true)
-                                    editingApp = null
-                                }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AppRuleRowCard(
-    app: InstalledAppItem,
-    overrideMode: PickerMode?,
-    isFirst: Boolean,
-    isLast: Boolean,
-    onClick: () -> Unit
-) {
-    val context = LocalContext.current
-    var iconBitmap by remember(app.packageName) { mutableStateOf<ImageBitmap?>(null) }
-
-    LaunchedEffect(app.packageName) {
-        iconBitmap = AppListLoader.loadAppIcon(context, app.packageName)
+        RuleModeBottomSheet(
+            title = targetApp.label,
+            subtitle = targetApp.packageName,
+            defaultModeShortLabel = config.resolvedMode().shortLabel,
+            options = photoModeOptions,
+            currentSelection = config.appOverrideMode(targetApp.packageName),
+            showCurrentSelection = true,
+            onSelectDefault = {
+                onConfigChange(config.withAppPhotoMode(targetApp.packageName, null), true)
+                editingApp = null
+            },
+            onSelectOption = { mode ->
+                onConfigChange(config.withAppPhotoMode(targetApp.packageName, mode), true)
+                editingApp = null
+            },
+            onDismiss = { editingApp = null }
+        )
     }
 
-    val shape = RoundedCornerShape(
-        topStart = if (isFirst) 16.dp else 4.dp,
-        topEnd = if (isFirst) 16.dp else 4.dp,
-        bottomStart = if (isLast) 16.dp else 4.dp,
-        bottomEnd = if (isLast) 16.dp else 4.dp
-    )
-
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = shape
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onClick)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            if (iconBitmap != null) {
-                Image(
-                    bitmap = iconBitmap!!,
-                    contentDescription = null,
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(10.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Android,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = app.label,
-                    style = MaterialTheme.typography.bodyLarge,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = app.packageName,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            StatusPill(
-                text = overrideMode?.shortLabel ?: "跟随默认",
-                containerColor = if (overrideMode != null) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceVariant
-                },
-                contentColor = if (overrideMode != null) {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                }
-            )
-        }
+    if (showBatchSheet && selectedPackages.isNotEmpty()) {
+        RuleModeBottomSheet(
+            title = "批量设置照片规则（${selectedPackages.size} 个应用）",
+            subtitle = "将统一应用到当前选中的所有应用",
+            defaultModeShortLabel = config.resolvedMode().shortLabel,
+            options = photoModeOptions,
+            currentSelection = null,
+            showCurrentSelection = false,
+            onSelectDefault = {
+                onConfigChange(config.withBatchPhotoMode(selectedPackages, null), true)
+                showBatchSheet = false
+                selectedPackages = emptySet()
+                selectionMode = false
+            },
+            onSelectOption = { mode ->
+                onConfigChange(config.withBatchPhotoMode(selectedPackages, mode), true)
+                showBatchSheet = false
+                selectedPackages = emptySet()
+                selectionMode = false
+            },
+            onDismiss = { showBatchSheet = false }
+        )
     }
 }
 
@@ -1009,6 +783,8 @@ private fun FileInterceptionPage(
     snapshot: ServiceSnapshot,
     config: PickerConfig,
     availability: TargetAvailability,
+    installedApps: List<InstalledAppItem>,
+    appsLoading: Boolean,
     testSummary: String?,
     onConfigChange: (PickerConfig, Boolean) -> Unit,
     onRequestFileScopes: () -> Unit,
@@ -1017,191 +793,113 @@ private fun FileInterceptionPage(
     onTestCreateDocument: () -> Unit,
     onTestGetContentFile: () -> Unit
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+    var searchQuery by remember { mutableStateOf("") }
+    var onlyConfigured by remember { mutableStateOf(false) }
+    var showSystemApps by remember { mutableStateOf(false) }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedPackages by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var editingApp by remember { mutableStateOf<InstalledAppItem?>(null) }
+    var showBatchSheet by remember { mutableStateOf(false) }
+    var showClearDialog by remember { mutableStateOf(false) }
+
+    val configuredCount = config.perAppFileModes.size
+    val filteredApps = remember(installedApps, searchQuery, onlyConfigured, showSystemApps, config.perAppFileModes) {
+        filterAppsForRules(
+            installedApps = installedApps,
+            configuredPackages = config.perAppFileModes.keys,
+            searchQuery = searchQuery,
+            onlyConfigured = onlyConfigured,
+            showSystemApps = showSystemApps
+        )
+    }
+    val fileModeOptions = remember {
+        FilePickerMode.entries.map { mode ->
+            ModeOption(
+                value = mode,
+                label = mode.label,
+                shortLabel = mode.shortLabel,
+                description = mode.description
+            )
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = when {
-                    snapshot.connected && snapshot.fileScopeReady && snapshot.systemScopeReady ->
-                        MaterialTheme.colorScheme.primaryContainer
-                    snapshot.connected && snapshot.fileScopeReady ->
-                        MaterialTheme.colorScheme.secondaryContainer
-                    else -> MaterialTheme.colorScheme.errorContainer
-                }
-            )
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+        item(key = "file_status_card") {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = when {
+                        snapshot.connected && snapshot.fileScopeReady && snapshot.systemScopeReady ->
+                            MaterialTheme.colorScheme.primaryContainer
+                        snapshot.connected && snapshot.fileScopeReady ->
+                            MaterialTheme.colorScheme.secondaryContainer
+                        else -> MaterialTheme.colorScheme.errorContainer
+                    }
+                )
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(
-                        text = when {
-                            snapshot.connected && snapshot.fileScopeReady && snapshot.systemScopeReady -> "双层文件拦截已就绪"
-                            snapshot.connected && snapshot.fileScopeReady -> "应用层文件拦截已就绪"
-                            snapshot.connected -> "缺少文件拦截作用域"
-                            else -> "LSPosed 服务未连接"
-                        },
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (snapshot.connected && (!snapshot.fileScopeReady || !snapshot.systemScopeReady)) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        FilledTonalButton(
-                            onClick = onRequestFileScopes,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Text(
-                                text = "添加作用域",
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = when {
+                                snapshot.connected && snapshot.fileScopeReady && snapshot.systemScopeReady -> "双层文件拦截已就绪"
+                                snapshot.connected && snapshot.fileScopeReady -> "应用层文件拦截已就绪"
+                                snapshot.connected -> "缺少文件拦截作用域"
+                                else -> "LSPosed 服务未连接"
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (snapshot.connected && (!snapshot.fileScopeReady || !snapshot.systemScopeReady)) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            FilledTonalButton(
+                                onClick = onRequestFileScopes,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = "添加作用域",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
-                }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    StatusPill(
-                        text = if (snapshot.fileScopeReady) "文件管理：已勾选" else "文件管理：未勾选",
-                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
-                        contentColor = MaterialTheme.colorScheme.onSurface
-                    )
-                    StatusPill(
-                        text = if (snapshot.systemScopeReady) "系统框架：已勾选" else "系统框架：未勾选",
-                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
-                        contentColor = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-
-                Text(
-                    text = "应用层免重启生效；勾选系统框架重启后零闪烁恢复原生",
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-
-        SectionTitle("文件选择器模式")
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp)
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                FilePickerMode.entries.forEachIndexed { index, mode ->
-                    val badge = when (mode) {
-                        FilePickerMode.AOSP_DOCUMENTSUI -> if (availability.documentsUiReady) "可用" else "未检测到"
-                        else -> null
-                    }
-                    RadioOptionRow(
-                        title = mode.label,
-                        subtitle = mode.description,
-                        selected = config.resolvedFileMode() == mode,
-                        badge = badge,
-                        badgePositive = availability.documentsUiReady,
-                        onSelect = { onConfigChange(config.copy(filePickerMode = mode.name), true) }
-                    )
-                    if (index < FilePickerMode.entries.lastIndex) {
-                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-                    }
-                }
-            }
-        }
-
-        SectionTitle("文件选择测试")
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp)
-        ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Button(
-                        onClick = onTestOpenDocument,
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = "测试打开文件",
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
+                        StatusPill(
+                            text = if (snapshot.fileScopeReady) "文件管理：已勾选" else "文件管理：未勾选",
+                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
+                            contentColor = MaterialTheme.colorScheme.onSurface
+                        )
+                        StatusPill(
+                            text = if (snapshot.systemScopeReady) "系统框架：已勾选" else "系统框架：未勾选",
+                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
+                            contentColor = MaterialTheme.colorScheme.onSurface
                         )
                     }
-                    Button(
-                        onClick = onTestOpenTree,
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
-                    ) {
-                        Text(
-                            text = "测试选择目录",
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = onTestCreateDocument,
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
-                    ) {
-                        Text(
-                            text = "测试创建文件",
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = onTestGetContentFile,
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
-                    ) {
-                        Text(
-                            text = "测试通用文档",
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                if (testSummary != null) {
+
                     Text(
-                        text = "最近测试：$testSummary",
+                        text = "应用层免重启生效；勾选系统框架重启后零闪烁恢复原生",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis
@@ -1210,7 +908,225 @@ private fun FileInterceptionPage(
             }
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        item(key = "file_mode_title") {
+            SectionTitle("全局默认文件选择器")
+        }
+
+        item(key = "file_mode_card") {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    FilePickerMode.entries.forEachIndexed { index, mode ->
+                        val badge = when (mode) {
+                            FilePickerMode.AOSP_DOCUMENTSUI -> if (availability.documentsUiReady) "可用" else "未检测到"
+                            else -> null
+                        }
+                        RadioOptionRow(
+                            title = mode.label,
+                            subtitle = mode.description,
+                            selected = config.resolvedFileMode() == mode,
+                            badge = badge,
+                            badgePositive = availability.documentsUiReady,
+                            onSelect = { onConfigChange(config.copy(filePickerMode = mode.name), true) }
+                        )
+                        if (index < FilePickerMode.entries.lastIndex) {
+                            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                        }
+                    }
+                }
+            }
+        }
+
+        item(key = "file_test_title") {
+            SectionTitle("文件选择测试")
+        }
+
+        item(key = "file_test_card") {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = onTestOpenDocument,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                text = "测试打开文件",
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Button(
+                            onClick = onTestOpenTree,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                text = "测试选择目录",
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onTestCreateDocument,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                text = "测试创建文件",
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onTestGetContentFile,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                text = "测试通用文档",
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    if (testSummary != null) {
+                        Text(
+                            text = "最近测试：$testSummary",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
+        perAppRulesSection(
+            keyPrefix = "file",
+            configuredCount = configuredCount,
+            appsLoading = appsLoading,
+            hasInstalledApps = installedApps.isNotEmpty(),
+            filteredApps = filteredApps,
+            searchQuery = searchQuery,
+            onSearchQueryChange = { searchQuery = it },
+            onlyConfigured = onlyConfigured,
+            onOnlyConfiguredChange = { onlyConfigured = it },
+            showSystemApps = showSystemApps,
+            onShowSystemAppsChange = { showSystemApps = it },
+            selectionMode = selectionMode,
+            onToggleSelectionMode = {
+                selectionMode = !selectionMode
+                if (!selectionMode) {
+                    selectedPackages = emptySet()
+                }
+            },
+            selectedPackages = selectedPackages,
+            onToggleSelectPackage = { pkg ->
+                selectedPackages = if (pkg in selectedPackages) {
+                    selectedPackages - pkg
+                } else {
+                    selectedPackages + pkg
+                }
+            },
+            onToggleSelectAllVisible = {
+                val visiblePkgs = filteredApps.map { it.packageName }.toSet()
+                val allSelected = visiblePkgs.isNotEmpty() && visiblePkgs.all { it in selectedPackages }
+                selectedPackages = if (allSelected) {
+                    selectedPackages - visiblePkgs
+                } else {
+                    selectedPackages + visiblePkgs
+                }
+            },
+            onClearSelection = { selectedPackages = emptySet() },
+            onOpenBatchSheet = { showBatchSheet = true },
+            onRequestClearRules = { showClearDialog = true },
+            overrideShortLabelForApp = { pkg -> config.appFileOverrideMode(pkg)?.shortLabel },
+            onClickApp = { app -> editingApp = app }
+        )
+
+        item(key = "file_bottom_spacer") {
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+    }
+
+    if (showClearDialog) {
+        ClearRulesConfirmDialog(
+            ruleTypeLabel = "文件拦截",
+            ruleCount = configuredCount,
+            onConfirm = {
+                onConfigChange(config.copy(perAppFileModes = emptyMap()), true)
+                showClearDialog = false
+            },
+            onDismiss = { showClearDialog = false }
+        )
+    }
+
+    val targetApp = editingApp
+    if (targetApp != null) {
+        RuleModeBottomSheet(
+            title = targetApp.label,
+            subtitle = targetApp.packageName,
+            defaultModeShortLabel = config.resolvedFileMode().shortLabel,
+            options = fileModeOptions,
+            currentSelection = config.appFileOverrideMode(targetApp.packageName),
+            showCurrentSelection = true,
+            onSelectDefault = {
+                onConfigChange(config.withAppFileMode(targetApp.packageName, null), true)
+                editingApp = null
+            },
+            onSelectOption = { mode ->
+                onConfigChange(config.withAppFileMode(targetApp.packageName, mode), true)
+                editingApp = null
+            },
+            onDismiss = { editingApp = null }
+        )
+    }
+
+    if (showBatchSheet && selectedPackages.isNotEmpty()) {
+        RuleModeBottomSheet(
+            title = "批量设置文件规则（${selectedPackages.size} 个应用）",
+            subtitle = "将统一应用到当前选中的所有应用",
+            defaultModeShortLabel = config.resolvedFileMode().shortLabel,
+            options = fileModeOptions,
+            currentSelection = null,
+            showCurrentSelection = false,
+            onSelectDefault = {
+                onConfigChange(config.withBatchFileMode(selectedPackages, null), true)
+                showBatchSheet = false
+                selectedPackages = emptySet()
+                selectionMode = false
+            },
+            onSelectOption = { mode ->
+                onConfigChange(config.withBatchFileMode(selectedPackages, mode), true)
+                showBatchSheet = false
+                selectedPackages = emptySet()
+                selectionMode = false
+            },
+            onDismiss = { showBatchSheet = false }
+        )
     }
 }
 
@@ -1224,8 +1140,51 @@ private fun SettingsPage(
     onRequestMissingScopes: () -> Unit,
     onToggleHideIcon: (Boolean) -> Unit
 ) {
+    val context = LocalContext.current
     val active = snapshot.connected || isSelfHooked
     val allScopesReady = snapshot.photoScopeReady && snapshot.fileScopeReady && snapshot.systemScopeReady
+    var pendingImportConfig by remember { mutableStateOf<PickerConfig?>(null) }
+    var importErrorMessage by remember { mutableStateOf<String?>(null) }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val result = runCatching {
+            val payload = ConfigManager.exportBackupJson(config)
+            context.contentResolver.openOutputStream(uri)?.use { stream ->
+                stream.write(payload.toByteArray(Charsets.UTF_8))
+                stream.flush()
+            } ?: error("无法打开输出文件")
+        }
+        if (result.isSuccess) {
+            Toast.makeText(context, "配置已导出", Toast.LENGTH_SHORT).show()
+        } else {
+            val msg = result.exceptionOrNull()?.message ?: "写入失败"
+            Toast.makeText(context, "导出失败：$msg", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val readResult = runCatching {
+            readTextFromUriWithLimit(context, uri, maxBytes = 2 * 1024 * 1024)
+        }
+        if (readResult.isFailure) {
+            importErrorMessage = readResult.exceptionOrNull()?.message ?: "无法读取所选文件"
+            return@rememberLauncherForActivityResult
+        }
+        when (val parsed = ConfigManager.importBackupJson(readResult.getOrNull())) {
+            is BackupImportResult.Success -> {
+                pendingImportConfig = parsed.config
+            }
+            is BackupImportResult.Failure -> {
+                importErrorMessage = parsed.reason
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -1341,6 +1300,78 @@ private fun SettingsPage(
             }
         }
 
+        SectionTitle("备份与恢复")
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "通过系统存储框架导出或导入 JSON 配置文件（包含全局模式与全部按应用规则）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+                            runCatching {
+                                exportLauncher.launch("fuckcolorospicker-backup-$stamp.json")
+                            }.onFailure { t ->
+                                Toast.makeText(context, "无法打开导出窗口：${t.message}", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.FileUpload,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "导出配置",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                            }.onFailure { t ->
+                                Toast.makeText(context, "无法打开文件选择：${t.message}", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.FileDownload,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "导入配置",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
         SectionTitle("关于模块")
 
         Card(
@@ -1363,6 +1394,75 @@ private fun SettingsPage(
         }
 
         Spacer(modifier = Modifier.height(8.dp))
+    }
+
+    val preview = pendingImportConfig
+    if (preview != null) {
+        AlertDialog(
+            onDismissRequest = { pendingImportConfig = null },
+            title = { Text(text = "确认导入配置") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "即将覆盖当前模块配置并同步至 RemotePreferences：",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    InfoRow("全局照片模式", preview.resolvedMode().label)
+                    InfoRow("全局文件模式", preview.resolvedFileMode().label)
+                    InfoRow("照片应用规则", "${preview.perAppPhotoModes.size} 条")
+                    InfoRow("文件应用规则", "${preview.perAppFileModes.size} 条")
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onConfigChange(preview, true)
+                        pendingImportConfig = null
+                    }
+                ) {
+                    Text(text = "确认导入")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingImportConfig = null }) {
+                    Text(text = "取消")
+                }
+            }
+        )
+    }
+
+    val errorMsg = importErrorMessage
+    if (errorMsg != null) {
+        AlertDialog(
+            onDismissRequest = { importErrorMessage = null },
+            title = { Text(text = "导入失败") },
+            text = { Text(text = "$errorMsg\n\n当前配置未被修改。") },
+            confirmButton = {
+                TextButton(onClick = { importErrorMessage = null }) {
+                    Text(text = "知道了")
+                }
+            }
+        )
+    }
+}
+
+private fun readTextFromUriWithLimit(context: Context, uri: Uri, maxBytes: Int): String {
+    val input = context.contentResolver.openInputStream(uri) ?: error("无法打开所选文件")
+    input.use { stream ->
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val read = stream.read(buffer)
+            if (read <= 0) break
+            total += read
+            if (total > maxBytes) {
+                error("备份文件过大，已取消读取")
+            }
+            out.write(buffer, 0, read)
+        }
+        return out.toString(Charsets.UTF_8.name())
     }
 }
 
