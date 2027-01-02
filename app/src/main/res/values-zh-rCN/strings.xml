@@ -1,0 +1,167 @@
+<resources>
+    <string name="app_name">FuckColorOSPicker</string>
+    <string name="xposed_description">将 ColorOS 17 照片与文件选择器重定向至 Android 原生选择器、Google 相册或系统应用列表。</string>
+
+    <!-- Navigation & Top Bar -->
+    <string name="tab_photo">照片拦截</string>
+    <string name="tab_file">文件拦截</string>
+    <string name="tab_settings">设置</string>
+    <string name="title_photo">照片拦截</string>
+    <string name="title_file">文件拦截</string>
+    <string name="title_settings">模块设置</string>
+    <string name="status_pill_api">API %1$d</string>
+    <string name="status_pill_connecting">连接中</string>
+    <string name="status_pill_inactive">未激活</string>
+
+    <!-- Photo Picker Modes -->
+    <string name="picker_mode_google_photos_label">Google 相册</string>
+    <string name="picker_mode_google_photos_short">Google 相册</string>
+    <string name="picker_mode_google_photos_desc">使用 Google 相册挑选本地与云端媒体</string>
+    <string name="picker_mode_aosp_label">Android 原生照片选择</string>
+    <string name="picker_mode_aosp_short">原生照片选择</string>
+    <string name="picker_mode_aosp_desc">使用 MediaProvider 原生照片选择器</string>
+    <string name="picker_mode_ask_label">每次弹窗选择</string>
+    <string name="picker_mode_ask_short">弹窗选择</string>
+    <string name="picker_mode_ask_desc">弹出系统应用列表自由挑选图库</string>
+    <string name="picker_mode_disabled_label">保持系统默认</string>
+    <string name="picker_mode_disabled_short">系统默认</string>
+    <string name="picker_mode_disabled_desc">不重定向，保留系统原照片选择器</string>
+
+    <!-- File Picker Modes -->
+    <string name="file_mode_aosp_label">Android 原生文件选择</string>
+    <string name="file_mode_aosp_short">原生文件选择</string>
+    <string name="file_mode_aosp_desc">恢复系统 DocumentsUI 原生文件选择</string>
+    <string name="file_mode_ask_label">每次弹窗选择</string>
+    <string name="file_mode_ask_short">弹窗选择</string>
+    <string name="file_mode_ask_desc">弹出系统列表自由挑选文件管理器</string>
+    <string name="file_mode_disabled_label">保持系统默认</string>
+    <string name="file_mode_disabled_short">系统默认</string>
+    <string name="file_mode_disabled_desc">不重定向，保留 ColorOS 文件选择</string>
+
+    <!-- Availability Badges -->
+    <string name="badge_available">可用</string>
+    <string name="badge_not_installed">未安装</string>
+    <string name="badge_not_detected">未检测到</string>
+
+    <!-- Toasts -->
+    <string name="toast_config_synced">配置已同步至 RemotePreferences</string>
+    <string name="toast_config_saved_local">未连接 LSPosed，已暂存本地</string>
+    <string name="toast_enable_module_first">请先在 LSPosed 中启用模块</string>
+    <string name="toast_scope_updated">作用域已更新</string>
+    <string name="toast_scope_request_failed">请求失败: %1$s</string>
+    <string name="toast_icon_hidden">已隐藏桌面图标</string>
+    <string name="toast_icon_restored">已恢复桌面图标</string>
+    <string name="toast_launch_failed">启动失败: %1$s</string>
+    <string name="toast_logs_cleared">已清空模块日志</string>
+    <string name="toast_export_success">诊断报告已导出</string>
+    <string name="toast_export_failed">导出失败: %1$s</string>
+
+    <!-- Picker Test Results -->
+    <string name="picker_result_cancelled">已取消选择</string>
+    <string name="picker_result_count">成功返回 %1$d 项</string>
+    <string name="picker_result_empty">返回成功但无数据</string>
+    <string name="label_last_test">最近测试：%1$s</string>
+
+    <!-- Photo Interception Page -->
+    <string name="banner_lsposed_disconnected_title">LSPosed 服务未连接</string>
+    <string name="banner_lsposed_disconnected_subtitle">请在 LSPosed 启用模块并勾选照片和视频</string>
+    <string name="banner_photo_scope_missing_title">未勾选照片选择器作用域</string>
+    <string name="banner_photo_scope_missing_subtitle">需勾选 com.android.photopicker 才能拦截</string>
+    <string name="action_add_scope">添加作用域</string>
+    <string name="section_photo_global_default">全局默认照片选择器</string>
+    <string name="section_photo_options">照片拦截选项</string>
+    <string name="option_legacy_get_content_title">拦截传统内容选择</string>
+    <string name="option_legacy_get_content_subtitle">接管图片与视频 GET_CONTENT 请求</string>
+    <string name="option_action_pick_title">拦截旧版图库选择</string>
+    <string name="option_action_pick_subtitle">接管旧版 ACTION_PICK 选图请求</string>
+    <string name="action_test_pick_images">测试照片选择</string>
+    <string name="action_test_get_content_media">测试图片内容</string>
+    <string name="section_per_app_rules">按应用配置</string>
+    <string name="pill_configured_count">已设 %1$d 个</string>
+    <string name="action_clear_rules">清空规则</string>
+    <string name="placeholder_search_apps">搜索应用名或包名</string>
+    <string name="filter_all_apps">全部应用</string>
+    <string name="filter_configured_only">仅已配置</string>
+    <string name="filter_system_apps">系统应用</string>
+    <string name="empty_no_configured_apps">暂无单独配置的应用</string>
+    <string name="empty_no_matching_apps">未找到匹配的应用</string>
+    <string name="option_follow_global_default">跟随全局默认</string>
+    <string name="subtitle_current_default">当前默认：%1$s</string>
+    <string name="pill_follow_default">跟随默认</string>
+
+    <!-- File Interception Page -->
+    <string name="file_status_dual_ready">双层文件拦截已就绪</string>
+    <string name="file_status_app_ready">应用层文件拦截已就绪</string>
+    <string name="file_status_scope_missing">缺少文件拦截作用域</string>
+    <string name="pill_file_manager_ready">文件管理：已勾选</string>
+    <string name="pill_file_manager_missing">文件管理：未勾选</string>
+    <string name="pill_system_framework_ready">系统框架：已勾选</string>
+    <string name="pill_system_framework_missing">系统框架：未勾选</string>
+    <string name="file_status_hint">应用层免重启生效；勾选系统框架重启后零闪烁恢复原生</string>
+    <string name="section_file_mode">文件选择器模式</string>
+    <string name="section_file_test">文件选择测试</string>
+    <string name="action_test_open_document">测试打开文件</string>
+    <string name="action_test_open_tree">测试选择目录</string>
+    <string name="action_test_create_document">测试创建文件</string>
+    <string name="action_test_get_content_file">测试通用文档</string>
+
+    <!-- Settings & Health Page -->
+    <string name="status_module_healthy">模块运行正常</string>
+    <string name="status_hook_failed">检测到 Hook 绑定失败</string>
+    <string name="status_hook_fallback">Hook 正在回退模式运行</string>
+    <string name="status_scopes_missing">服务已连接，部分作用域未勾选</string>
+    <string name="status_connecting">正在连接 LSPosed 服务</string>
+    <string name="status_inactive">模块未激活</string>
+    <string name="status_hook_issue_summary">受影响目标：%1$s</string>
+    <string name="pill_scope_photo_on">照片：已勾</string>
+    <string name="pill_scope_photo_off">照片：未勾</string>
+    <string name="pill_scope_file_on">文件：已勾</string>
+    <string name="pill_scope_file_off">文件：未勾</string>
+    <string name="pill_scope_system_on">系统：已勾</string>
+    <string name="pill_scope_system_off">系统：未勾</string>
+    <string name="action_request_missing_scopes">一键请求缺失作用域</string>
+
+    <string name="section_hook_health">Hook 运行状态</string>
+    <string name="hook_target_photopicker">照片选择器</string>
+    <string name="hook_target_filemanager">文件管理</string>
+    <string name="hook_target_system_server">系统框架</string>
+    <string name="hook_state_bound">已绑定</string>
+    <string name="hook_state_fallback">回退模式</string>
+    <string name="hook_state_failed">绑定失败</string>
+    <string name="hook_state_unknown">尚未上报</string>
+    <string name="hook_health_not_reported_hint">暂无运行上报（触发目标或重启进程后更新）</string>
+    <string name="hook_health_updated_at">更新于 %1$s</string>
+
+    <string name="section_diagnostics">诊断与日志</string>
+    <string name="action_open_logs">查看日志 (%1$d)</string>
+    <string name="action_export_diagnostics">导出诊断报告</string>
+    <string name="action_refresh">刷新</string>
+
+    <string name="section_general_settings">常规设置</string>
+    <string name="option_hide_icon_title">隐藏桌面图标</string>
+    <string name="option_hide_icon_subtitle">隐藏后仍可在 LSPosed 管理器打开</string>
+    <string name="option_debug_log_title">输出调试日志</string>
+    <string name="option_debug_log_subtitle">在模块与应用内日志记录调用方与转发详情</string>
+
+    <string name="section_about">关于模块</string>
+    <string name="about_module_name">模块名称</string>
+    <string name="about_version">版本号</string>
+    <string name="about_package">包名</string>
+    <string name="about_config_mechanism">配置机制</string>
+    <string name="about_run_mode">运行模式</string>
+    <string name="about_run_mode_value">零后台 · 按需触发</string>
+    <string name="about_host_framework">宿主框架</string>
+
+    <!-- Log Viewer -->
+    <string name="log_viewer_title">模块日志</string>
+    <string name="log_viewer_back">返回</string>
+    <string name="log_viewer_clear">清空</string>
+    <string name="log_viewer_export">导出</string>
+    <string name="log_filter_all">全部</string>
+    <string name="log_filter_error">错误</string>
+    <string name="log_filter_warn">警告</string>
+    <string name="log_filter_info">信息</string>
+    <string name="log_filter_source_all">全部来源</string>
+    <string name="log_viewer_empty">当前筛选条件下暂无日志</string>
+    <string name="log_viewer_count">共 %1$d / %2$d 条</string>
+</resources>

@@ -71,6 +71,10 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
+        <provider
+            android:name=".data.TelemetryProvider"
+            android:authorities="${applicationId}.telemetry"
+            android:exported="true" />
     </application>
 
 </manifest>

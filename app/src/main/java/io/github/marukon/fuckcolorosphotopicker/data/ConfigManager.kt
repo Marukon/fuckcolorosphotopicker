@@ -2,29 +2,59 @@ package io.github.marukon.fuckcolorosphotopicker.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.annotation.StringRes
 import io.github.marukon.fuckcolorosphotopicker.PickerApp
+import io.github.marukon.fuckcolorosphotopicker.R
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 enum class PickerMode(
-    val label: String,
-    val shortLabel: String,
-    val description: String
+    @StringRes val labelRes: Int,
+    @StringRes val shortLabelRes: Int,
+    @StringRes val descriptionRes: Int
 ) {
-    GOOGLE_PHOTOS("Google 相册", "Google 相册", "使用 Google 相册挑选本地与云端媒体"),
-    AOSP_PICKER("Android 原生照片选择", "原生照片选择", "使用 MediaProvider 原生照片选择器"),
-    ASK_EVERY_TIME("每次弹窗选择", "弹窗选择", "弹出系统应用列表自由挑选图库"),
-    DISABLED("保持系统默认", "系统默认", "不重定向，保留系统原照片选择器")
+    GOOGLE_PHOTOS(
+        R.string.picker_mode_google_photos_label,
+        R.string.picker_mode_google_photos_short,
+        R.string.picker_mode_google_photos_desc
+    ),
+    AOSP_PICKER(
+        R.string.picker_mode_aosp_label,
+        R.string.picker_mode_aosp_short,
+        R.string.picker_mode_aosp_desc
+    ),
+    ASK_EVERY_TIME(
+        R.string.picker_mode_ask_label,
+        R.string.picker_mode_ask_short,
+        R.string.picker_mode_ask_desc
+    ),
+    DISABLED(
+        R.string.picker_mode_disabled_label,
+        R.string.picker_mode_disabled_short,
+        R.string.picker_mode_disabled_desc
+    )
 }
 
 enum class FilePickerMode(
-    val label: String,
-    val shortLabel: String,
-    val description: String
+    @StringRes val labelRes: Int,
+    @StringRes val shortLabelRes: Int,
+    @StringRes val descriptionRes: Int
 ) {
-    AOSP_DOCUMENTSUI("Android 原生文件选择", "原生文件选择", "恢复系统 DocumentsUI 原生文件选择"),
-    ASK_EVERY_TIME("每次弹窗选择", "弹窗选择", "弹出系统列表自由挑选文件管理器"),
-    DISABLED("保持系统默认", "系统默认", "不重定向，保留 ColorOS 文件选择")
+    AOSP_DOCUMENTSUI(
+        R.string.file_mode_aosp_label,
+        R.string.file_mode_aosp_short,
+        R.string.file_mode_aosp_desc
+    ),
+    ASK_EVERY_TIME(
+        R.string.file_mode_ask_label,
+        R.string.file_mode_ask_short,
+        R.string.file_mode_ask_desc
+    ),
+    DISABLED(
+        R.string.file_mode_disabled_label,
+        R.string.file_mode_disabled_short,
+        R.string.file_mode_disabled_desc
+    )
 }
 
 @Serializable
