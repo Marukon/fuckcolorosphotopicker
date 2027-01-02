@@ -1,5 +1,6 @@
 package io.github.marukon.fuckcolorosphotopicker
 
+import io.github.marukon.fuckcolorosphotopicker.data.BackupImportResult
 import io.github.marukon.fuckcolorosphotopicker.data.ConfigManager
 import io.github.marukon.fuckcolorosphotopicker.data.FilePickerMode
 import io.github.marukon.fuckcolorosphotopicker.data.PickerConfig
@@ -283,5 +284,219 @@ class IntentRewriterTest {
         assertEquals(0, forwarded and IntentRewriter.FLAG_ACTIVITY_NEW_TASK)
         assertEquals(IntentRewriter.FLAG_ACTIVITY_FORWARD_RESULT, forwarded and IntentRewriter.FLAG_ACTIVITY_FORWARD_RESULT)
         assertEquals(benignFlag, forwarded and benignFlag)
+    }
+
+    @Test
+    fun resolvesPerAppFileModesAndInterceptsWhenGlobalDisabled() {
+        val cfg = PickerConfig(filePickerMode = FilePickerMode.DISABLED.name)
+            .withAppFileMode("com.tencent.mm", FilePickerMode.AOSP_DOCUMENTSUI)
+            .withAppFileMode("org.telegram.messenger", FilePickerMode.ASK_EVERY_TIME)
+
+        assertEquals(FilePickerMode.AOSP_DOCUMENTSUI, cfg.resolvedFileModeForApp("com.tencent.mm"))
+        assertEquals(FilePickerMode.ASK_EVERY_TIME, cfg.resolvedFileModeForApp("org.telegram.messenger"))
+        assertEquals(FilePickerMode.DISABLED, cfg.resolvedFileModeForApp("com.other.app"))
+        assertEquals(FilePickerMode.DISABLED, cfg.resolvedFileModeForApp(null))
+
+        assertEquals(FilePickerMode.AOSP_DOCUMENTSUI, cfg.appFileOverrideMode("com.tencent.mm"))
+        assertNull(cfg.appFileOverrideMode("com.other.app"))
+
+        assertTrue(
+            IntentRewriter.shouldInterceptFilePicker(
+                IntentRewriter.ACTION_OPEN_DOCUMENT,
+                cfg,
+                callerPackage = "com.tencent.mm"
+            )
+        )
+        assertTrue(
+            IntentRewriter.shouldInterceptFilePicker(
+                IntentRewriter.ACTION_OPEN_DOCUMENT,
+                cfg,
+                callerPackage = "org.telegram.messenger"
+            )
+        )
+        assertFalse(
+            IntentRewriter.shouldInterceptFilePicker(
+                IntentRewriter.ACTION_OPEN_DOCUMENT,
+                cfg,
+                callerPackage = "com.other.app"
+            )
+        )
+        assertFalse(
+            IntentRewriter.shouldInterceptFilePicker(
+                IntentRewriter.ACTION_OPEN_DOCUMENT,
+                cfg,
+                bypass = true,
+                callerPackage = "com.tencent.mm"
+            )
+        )
+
+        assertFalse(IntentRewriter.isFileRedirectDisabled(cfg, "com.tencent.mm"))
+        assertFalse(IntentRewriter.isFileRedirectDisabled(cfg, "org.telegram.messenger"))
+        assertTrue(IntentRewriter.isFileRedirectDisabled(cfg, "com.other.app"))
+
+        val cleared = cfg.withAppFileMode("com.tencent.mm", null)
+        assertNull(cleared.appFileOverrideMode("com.tencent.mm"))
+        assertEquals(FilePickerMode.DISABLED, cleared.resolvedFileModeForApp("com.tencent.mm"))
+    }
+
+    @Test
+    fun respectsPerAppFileModesInSystemHijackBlocking() {
+        val globalNativeWithConflict = PickerConfig(filePickerMode = FilePickerMode.AOSP_DOCUMENTSUI.name)
+            .withAppFileMode("com.tencent.mm", FilePickerMode.DISABLED)
+            .withAppFileMode("com.example.chooser", FilePickerMode.ASK_EVERY_TIME)
+
+        // When callerPackage is unknown in system_server, defer to activity hook if conflicting overrides exist
+        assertFalse(IntentRewriter.shouldBlockSystemFileManagerHijack(globalNativeWithConflict))
+
+        // When callerPackage is known, evaluate per-app override directly
+        assertFalse(IntentRewriter.shouldBlockSystemFileManagerHijack(globalNativeWithConflict, callerPackage = "com.tencent.mm"))
+        assertFalse(IntentRewriter.shouldBlockSystemFileManagerHijack(globalNativeWithConflict, callerPackage = "com.example.chooser"))
+        assertTrue(IntentRewriter.shouldBlockSystemFileManagerHijack(globalNativeWithConflict, callerPackage = "com.other.app"))
+
+        // If all overrides are also AOSP_DOCUMENTSUI, global blocking remains safe even without callerPackage
+        val nonConflicting = PickerConfig(filePickerMode = FilePickerMode.AOSP_DOCUMENTSUI.name)
+            .withAppFileMode("com.tencent.mm", FilePickerMode.AOSP_DOCUMENTSUI)
+        assertTrue(IntentRewriter.shouldBlockSystemFileManagerHijack(nonConflicting))
+
+        // When global is DISABLED but caller has AOSP_DOCUMENTSUI override
+        val globalDisabledWithNativeApp = PickerConfig(filePickerMode = FilePickerMode.DISABLED.name)
+            .withAppFileMode("com.tencent.mm", FilePickerMode.AOSP_DOCUMENTSUI)
+        assertFalse(IntentRewriter.shouldBlockSystemFileManagerHijack(globalDisabledWithNativeApp))
+        assertTrue(IntentRewriter.shouldBlockSystemFileManagerHijack(globalDisabledWithNativeApp, callerPackage = "com.tencent.mm"))
+        assertFalse(IntentRewriter.shouldBlockSystemFileManagerHijack(globalDisabledWithNativeApp, callerPackage = "com.other.app"))
+    }
+
+    @Test
+    fun appliesBatchPhotoAndFileModeUpdatesInOneStep() {
+        val targets = listOf("com.app.one", "com.app.two", "com.app.three")
+        val updatedPhoto = PickerConfig().withBatchPhotoMode(targets, PickerMode.AOSP_PICKER)
+        assertEquals(3, updatedPhoto.perAppPhotoModes.size)
+        targets.forEach { pkg ->
+            assertEquals(PickerMode.AOSP_PICKER, updatedPhoto.appOverrideMode(pkg))
+        }
+
+        val resetPhoto = updatedPhoto.withBatchPhotoMode(listOf("com.app.one", "com.app.two"), null)
+        assertEquals(1, resetPhoto.perAppPhotoModes.size)
+        assertNull(resetPhoto.appOverrideMode("com.app.one"))
+        assertEquals(PickerMode.AOSP_PICKER, resetPhoto.appOverrideMode("com.app.three"))
+
+        val updatedFile = PickerConfig().withBatchFileMode(targets, FilePickerMode.ASK_EVERY_TIME)
+        assertEquals(3, updatedFile.perAppFileModes.size)
+        targets.forEach { pkg ->
+            assertEquals(FilePickerMode.ASK_EVERY_TIME, updatedFile.appFileOverrideMode(pkg))
+        }
+
+        val resetFile = updatedFile.withBatchFileMode(targets, null)
+        assertTrue(resetFile.perAppFileModes.isEmpty())
+    }
+
+    @Test
+    fun decodesLegacyJsonWithoutPerAppFileModes() {
+        val legacyJson = """
+            {
+              "mode": "AOSP_PICKER",
+              "filePickerMode": "ASK_EVERY_TIME",
+              "interceptLegacyGetContent": false,
+              "interceptActionPick": true,
+              "debugLog": true,
+              "perAppPhotoModes": {
+                "com.tencent.mm": "DISABLED"
+              },
+              "unknownFutureField": 123
+            }
+        """.trimIndent()
+
+        val decoded = ConfigManager.decode(legacyJson)
+        assertEquals(PickerMode.AOSP_PICKER, decoded.resolvedMode())
+        assertEquals(FilePickerMode.ASK_EVERY_TIME, decoded.resolvedFileMode())
+        assertFalse(decoded.interceptLegacyGetContent)
+        assertTrue(decoded.interceptActionPick)
+        assertTrue(decoded.debugLog)
+        assertEquals(PickerMode.DISABLED, decoded.appOverrideMode("com.tencent.mm"))
+        assertTrue(decoded.perAppFileModes.isEmpty())
+    }
+
+    @Test
+    fun roundTripsVersionedBackupJsonAndNormalizesInvalidModes() {
+        val original = PickerConfig(
+            mode = PickerMode.AOSP_PICKER.name,
+            filePickerMode = FilePickerMode.ASK_EVERY_TIME.name,
+            interceptLegacyGetContent = false,
+            interceptActionPick = true,
+            debugLog = true,
+            perAppPhotoModes = mapOf(
+                "com.tencent.mm" to PickerMode.DISABLED.name,
+                "com.openai.chatgpt" to PickerMode.GOOGLE_PHOTOS.name
+            ),
+            perAppFileModes = mapOf(
+                "com.android.chrome" to FilePickerMode.AOSP_DOCUMENTSUI.name,
+                "org.telegram.messenger" to FilePickerMode.DISABLED.name
+            )
+        )
+
+        val exported = ConfigManager.exportBackupJson(original, exportedAt = 1700000000000L)
+        assertTrue(exported.contains("\"schemaVersion\": 1"))
+        assertTrue(exported.contains("\n"))
+
+        val imported = ConfigManager.importBackupJson(exported)
+        assertTrue(imported is BackupImportResult.Success)
+        val success = imported as BackupImportResult.Success
+        assertEquals(1, success.schemaVersion)
+        assertEquals(original, success.config)
+
+        val dirtyBackup = """
+            {
+              "schemaVersion": 1,
+              "config": {
+                "mode": "UNKNOWN_PHOTO_MODE",
+                "filePickerMode": "UNKNOWN_FILE_MODE",
+                "perAppPhotoModes": {
+                  "com.legacy.app": "LOG_ONLY",
+                  "com.bad.app": "NO_SUCH_MODE",
+                  "com.valid.app": "ASK_EVERY_TIME"
+                },
+                "perAppFileModes": {
+                  "com.bad.file": "NO_SUCH_FILE_MODE",
+                  "com.valid.file": "DISABLED"
+                }
+              }
+            }
+        """.trimIndent()
+        val normalized = ConfigManager.importBackupJson(dirtyBackup)
+        assertTrue(normalized is BackupImportResult.Success)
+        val cleanCfg = (normalized as BackupImportResult.Success).config
+        assertEquals(PickerMode.GOOGLE_PHOTOS, cleanCfg.resolvedMode())
+        assertEquals(FilePickerMode.AOSP_DOCUMENTSUI, cleanCfg.resolvedFileMode())
+        assertEquals(
+            mapOf(
+                "com.legacy.app" to PickerMode.DISABLED.name,
+                "com.valid.app" to PickerMode.ASK_EVERY_TIME.name
+            ),
+            cleanCfg.perAppPhotoModes
+        )
+        assertEquals(
+            mapOf("com.valid.file" to FilePickerMode.DISABLED.name),
+            cleanCfg.perAppFileModes
+        )
+    }
+
+    @Test
+    fun rejectsMalformedOrIncompatibleBackupJson() {
+        val invalidInputs = listOf(
+            null,
+            "",
+            "   ",
+            "not json at all",
+            "[1, 2, 3]",
+            "{\"unrelated\": true}",
+            "{\"schemaVersion\": 99, \"config\": {}}",
+            "{\"schemaVersion\": 0, \"config\": {}}",
+            "{\"schemaVersion\": \"1\", \"config\": {}}",
+            "{\"schemaVersion\": 1, \"config\": \"not_an_object\"}"
+        )
+        for (input in invalidInputs) {
+            val result = ConfigManager.importBackupJson(input)
+            assertTrue("Expected failure for input: $input", result is BackupImportResult.Failure)
+        }
     }
 }

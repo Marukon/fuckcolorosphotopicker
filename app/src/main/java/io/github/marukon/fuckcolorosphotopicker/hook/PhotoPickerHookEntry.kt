@@ -8,8 +8,10 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
+import android.os.Binder
 import android.os.Build
 import android.os.Bundle
+import android.os.Process
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam
@@ -130,6 +132,32 @@ class PhotoPickerHookEntry : XposedModule() {
         return null
     }
 
+    private fun resolveSystemServerCallerPackage(policyObject: Any?): String? {
+        val callingUid = runCatching { Binder.getCallingUid() }.getOrDefault(-1)
+        if (callingUid < Process.FIRST_APPLICATION_UID) return null
+        val context = findContextField(policyObject) ?: return null
+        val packages = runCatching { context.packageManager?.getPackagesForUid(callingUid) }.getOrNull()
+        if (packages == null || packages.size != 1) return null
+        return IntentRewriter.pickEffectiveCaller(packages.toList())
+    }
+
+    private fun findContextField(target: Any?): Context? {
+        var current: Class<*>? = target?.javaClass
+        while (current != null && current != Any::class.java) {
+            for (field in current.declaredFields) {
+                if (Context::class.java.isAssignableFrom(field.type)) {
+                    val value = runCatching {
+                        field.isAccessible = true
+                        field.get(target) as? Context
+                    }.getOrNull()
+                    if (value != null) return value
+                }
+            }
+            current = current.superclass
+        }
+        return null
+    }
+
     private fun hookSystemServerFilePickerPolicy(classLoader: ClassLoader) {
         if (!systemServerHooked.compareAndSet(false, true)) return
         try {
@@ -160,17 +188,19 @@ class PhotoPickerHookEntry : XposedModule() {
                             val intent = chain.args.firstOrNull { it is Intent } as? Intent
                             val bypass = intent?.getBooleanExtra(IntentRewriter.EXTRA_BYPASS, false) == true
                             val config = currentConfig()
+                            val callerPackage = resolveSystemServerCallerPackage(chain.thisObject)
                             if (config.debugLog) {
                                 HookLogger.i(
                                     "[system_server] interceptPickerIntent hit filemanager: " +
-                                        "action=${intent?.action}, type=${intent?.type}, " +
-                                        "fileMode=${config.resolvedFileMode()}, bypass=$bypass"
+                                        "caller=$callerPackage, action=${intent?.action}, type=${intent?.type}, " +
+                                        "effectiveFileMode=${config.resolvedFileModeForApp(callerPackage)}, " +
+                                        "hasConflictingOverrides=${config.hasNonDocumentsUiFileOverrides()}, bypass=$bypass"
                                 )
                             }
-                            if (IntentRewriter.shouldBlockSystemFileManagerHijack(config, bypass)) {
+                            if (IntentRewriter.shouldBlockSystemFileManagerHijack(config, bypass, callerPackage)) {
                                 HookLogger.i(
                                     "[system_server] blocked ColorOS filemanager override -> " +
-                                        "native documentsui (action=${intent?.action})"
+                                        "native documentsui (caller=$callerPackage, action=${intent?.action})"
                                 )
                                 return@intercept null
                             }
@@ -456,13 +486,14 @@ class PhotoPickerHookEntry : XposedModule() {
         val action = incoming.action
         val mime = incoming.type
         val extraMimes = incoming.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)
-        if (!IntentRewriter.shouldInterceptFilePicker(action, config, bypass)) {
+        if (!IntentRewriter.shouldInterceptFilePicker(action, config, bypass, callerPackage)) {
             return null
         }
 
+        val effectiveFileMode = config.resolvedFileModeForApp(callerPackage)
         if (config.debugLog) {
             HookLogger.i(
-                "[$sourceTag] file incoming: caller=$callerPackage, fileMode=${config.resolvedFileMode()}, " +
+                "[$sourceTag] file incoming: caller=$callerPackage, effectiveFileMode=$effectiveFileMode, " +
                     "action=$action, type=$mime, extraMimes=${extraMimes?.joinToString()}"
             )
         }
@@ -476,9 +507,9 @@ class PhotoPickerHookEntry : XposedModule() {
             if (photoTarget != null) return photoTarget
         }
 
-        if (IntentRewriter.isFileRedirectDisabled(config)) return null
+        if (IntentRewriter.isFileRedirectDisabled(config, callerPackage)) return null
 
-        val candidate = when (config.resolvedFileMode()) {
+        val candidate = when (effectiveFileMode) {
             FilePickerMode.DISABLED -> null
             FilePickerMode.AOSP_DOCUMENTSUI -> buildDocumentsUiIntent(incoming, pm)
             FilePickerMode.ASK_EVERY_TIME -> buildFileChooserIntent(incoming)
