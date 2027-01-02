@@ -1,4 +1,4 @@
-rootProject.name = "FuckColorOSPhotoPicker"
+rootProject.name = "FuckColorOSPicker"
 
 pluginManagement {
     repositories {

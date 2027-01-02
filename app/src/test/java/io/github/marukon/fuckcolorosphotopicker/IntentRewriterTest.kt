@@ -1,5 +1,6 @@
 package io.github.marukon.fuckcolorosphotopicker
 
+import io.github.marukon.fuckcolorosphotopicker.data.FilePickerMode
 import io.github.marukon.fuckcolorosphotopicker.data.PickerConfig
 import io.github.marukon.fuckcolorosphotopicker.data.PickerMode
 import io.github.marukon.fuckcolorosphotopicker.hook.IntentRewriter
@@ -52,6 +53,32 @@ class IntentRewriterTest {
                 extraMimeTypes = arrayOf("image/*", "application/pdf")
             )
         )
+    }
+
+    @Test
+    fun handlesFilePickerInterceptionAndSystemHijackBlocking() {
+        val nativeFileCfg = PickerConfig(filePickerMode = FilePickerMode.AOSP_DOCUMENTSUI.name)
+        val chooserFileCfg = PickerConfig(filePickerMode = FilePickerMode.ASK_EVERY_TIME.name)
+        val disabledFileCfg = PickerConfig(filePickerMode = FilePickerMode.DISABLED.name)
+
+        assertTrue(IntentRewriter.shouldInterceptFilePicker(IntentRewriter.ACTION_OPEN_DOCUMENT, nativeFileCfg))
+        assertTrue(IntentRewriter.shouldInterceptFilePicker(IntentRewriter.ACTION_OPEN_DOCUMENT_TREE, nativeFileCfg))
+        assertTrue(IntentRewriter.shouldInterceptFilePicker(IntentRewriter.ACTION_CREATE_DOCUMENT, nativeFileCfg))
+        assertTrue(IntentRewriter.shouldInterceptFilePicker(IntentRewriter.ACTION_GET_CONTENT, nativeFileCfg))
+        assertFalse(IntentRewriter.shouldInterceptFilePicker("android.intent.action.MAIN", nativeFileCfg))
+        assertFalse(IntentRewriter.shouldInterceptFilePicker(IntentRewriter.ACTION_OPEN_DOCUMENT, nativeFileCfg, bypass = true))
+        assertFalse(IntentRewriter.shouldInterceptFilePicker(IntentRewriter.ACTION_OPEN_DOCUMENT, disabledFileCfg))
+
+        assertTrue(IntentRewriter.shouldBlockSystemFileManagerHijack(nativeFileCfg))
+        assertFalse(IntentRewriter.shouldBlockSystemFileManagerHijack(nativeFileCfg, bypass = true))
+        assertFalse(IntentRewriter.shouldBlockSystemFileManagerHijack(chooserFileCfg))
+        assertFalse(IntentRewriter.shouldBlockSystemFileManagerHijack(disabledFileCfg))
+    }
+
+    @Test
+    fun migratesLegacyLogOnlyModeGracefully() {
+        val legacy = PickerConfig(mode = "LOG_ONLY")
+        assertEquals(PickerMode.DISABLED, legacy.resolvedMode())
     }
 
     @Test

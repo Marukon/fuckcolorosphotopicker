@@ -1,6 +1,8 @@
 <resources>
     <string-array name="xposed_scope">
+        <item>android</item>
         <item>com.android.photopicker</item>
+        <item>com.coloros.filemanager</item>
         <item>io.github.marukon.fuckcolorosphotopicker</item>
     </string-array>
 </resources>

@@ -85,7 +85,7 @@ jobs:
           else
             TAG="v${VERSION_NAME}"
           fi
-          APK_NAME="FuckColorOSPhotoPicker-${TAG}.apk"
+          APK_NAME="FuckColorOSPicker-${TAG}.apk"
           cp "$apk" "./${APK_NAME}"
           echo "TAG_NAME=$TAG" >> "$GITHUB_OUTPUT"
           echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_OUTPUT"
@@ -104,9 +104,9 @@ jobs:
           APK_NAME: ${{ steps.meta.outputs.APK_NAME }}
         run: |
           set -euo pipefail
-          TITLE="${TITLE:-FuckColorOSPhotoPicker ${TAG}}"
+          TITLE="${TITLE:-FuckColorOSPicker ${TAG}}"
           if [[ -z "$NOTES" ]]; then
-            NOTES="Release ${TAG} (versionCode ${VERSION_CODE}) for FuckColorOSPhotoPicker (io.github.marukon.fuckcolorosphotopicker, LibXposed API 102)."
+            NOTES="Release ${TAG} (versionCode ${VERSION_CODE}) for FuckColorOSPicker (io.github.marukon.fuckcolorosphotopicker, LibXposed API 102)."
           fi
           if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh release upload "${TAG}" "${APK_FILE}#${APK_NAME}" --repo "${GITHUB_REPOSITORY}" --clobber
@@ -135,9 +135,9 @@ jobs:
             exit 0
           fi
           TARGET_REPO="Xposed-Modules-Repo/io.github.marukon.fuckcolorosphotopicker"
-          TITLE="${TITLE:-FuckColorOSPhotoPicker ${TAG}}"
+          TITLE="${TITLE:-FuckColorOSPicker ${TAG}}"
           if [[ -z "$NOTES" ]]; then
-            NOTES="Release ${TAG} (versionCode ${VERSION_CODE}) for FuckColorOSPhotoPicker (LibXposed API 102)."
+            NOTES="Release ${TAG} (versionCode ${VERSION_CODE}) for FuckColorOSPicker (LibXposed API 102)."
           fi
           if gh release view "${TAG}" --repo "${TARGET_REPO}" >/dev/null 2>&1; then
             gh release upload "${TAG}" "${APK_FILE}#${APK_NAME}" --repo "${TARGET_REPO}" --clobber
@@ -152,4 +152,4 @@ jobs:
         if: always()
         run: |
           rm -f app/release-keystore.jks
-          rm -f ./FuckColorOSPhotoPicker-*.apk
+          rm -f ./FuckColorOSPicker-*.apk

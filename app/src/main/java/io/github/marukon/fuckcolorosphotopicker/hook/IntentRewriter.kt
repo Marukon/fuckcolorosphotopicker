@@ -1,5 +1,6 @@
 package io.github.marukon.fuckcolorosphotopicker.hook
 
+import io.github.marukon.fuckcolorosphotopicker.data.FilePickerMode
 import io.github.marukon.fuckcolorosphotopicker.data.PickerConfig
 import io.github.marukon.fuckcolorosphotopicker.data.PickerMode
 
@@ -24,15 +25,33 @@ object IntentRewriter {
     const val ACTION_PICK_IMAGES = "android.provider.action.PICK_IMAGES"
     const val ACTION_GET_CONTENT = "android.intent.action.GET_CONTENT"
     const val ACTION_PICK = "android.intent.action.PICK"
+    const val ACTION_OPEN_DOCUMENT = "android.intent.action.OPEN_DOCUMENT"
+    const val ACTION_OPEN_DOCUMENT_TREE = "android.intent.action.OPEN_DOCUMENT_TREE"
+    const val ACTION_CREATE_DOCUMENT = "android.intent.action.CREATE_DOCUMENT"
+
     const val EXTRA_PICK_IMAGES_MAX = "android.provider.extra.PICK_IMAGES_MAX"
     const val EXTRA_BYPASS = "io.github.marukon.fuckcolorosphotopicker.BYPASS"
 
     private val MEDIA_BOTH = arrayOf("image/*", "video/*")
+    private val FILE_PICKER_ACTIONS = setOf(
+        ACTION_OPEN_DOCUMENT,
+        ACTION_OPEN_DOCUMENT_TREE,
+        ACTION_CREATE_DOCUMENT,
+        ACTION_GET_CONTENT
+    )
 
     fun isMediaMime(mime: String?): Boolean {
         if (mime.isNullOrBlank()) return false
         val normalized = mime.trim().lowercase()
         return normalized.startsWith("image/") || normalized.startsWith("video/")
+    }
+
+    fun isPureMediaRequest(mimeType: String?, extraMimeTypes: Array<String>?): Boolean {
+        val extras = extraMimeTypes?.filter { it.isNotBlank() }.orEmpty()
+        if (extras.isNotEmpty()) {
+            return extras.all { isMediaMime(it) }
+        }
+        return isMediaMime(mimeType)
     }
 
     fun shouldInterceptAction(
@@ -49,11 +68,28 @@ object IntentRewriter {
             (config.interceptActionPick && action == ACTION_PICK)
         if (!actionEnabled) return false
 
-        val extras = extraMimeTypes?.filter { it.isNotBlank() }.orEmpty()
-        if (extras.isNotEmpty()) {
-            return extras.all { isMediaMime(it) }
-        }
-        return isMediaMime(mimeType)
+        return isPureMediaRequest(mimeType, extraMimeTypes)
+    }
+
+    fun isFilePickerAction(action: String?): Boolean {
+        return action != null && action in FILE_PICKER_ACTIONS
+    }
+
+    fun shouldInterceptFilePicker(
+        action: String?,
+        config: PickerConfig,
+        bypass: Boolean = false
+    ): Boolean {
+        if (bypass || !isFilePickerAction(action)) return false
+        return config.resolvedFileMode() != FilePickerMode.DISABLED || config.debugLog
+    }
+
+    fun shouldBlockSystemFileManagerHijack(
+        config: PickerConfig,
+        bypass: Boolean = false
+    ): Boolean {
+        if (bypass) return false
+        return config.resolvedFileMode() == FilePickerMode.AOSP_DOCUMENTSUI
     }
 
     fun shouldAllowMultiple(pickImagesMax: Int?): Boolean {
@@ -87,7 +123,11 @@ object IntentRewriter {
         return ResolvedMediaSpec(mimeType = "image/*", extraMimeTypes = null)
     }
 
-    fun isDiagnosticOnly(config: PickerConfig): Boolean {
-        return config.resolvedMode() == PickerMode.LOG_ONLY
+    fun isPhotoRedirectDisabled(config: PickerConfig): Boolean {
+        return config.resolvedMode() == PickerMode.DISABLED
+    }
+
+    fun isFileRedirectDisabled(config: PickerConfig): Boolean {
+        return config.resolvedFileMode() == FilePickerMode.DISABLED
     }
 }

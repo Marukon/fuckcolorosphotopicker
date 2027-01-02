@@ -4,7 +4,7 @@ import android.util.Log
 import io.github.libxposed.api.XposedModule
 
 object HookLogger {
-    private const val TAG = "FuckColorOSPhotoPicker"
+    private const val TAG = "FuckColorOSPicker"
 
     @Volatile
     private var moduleRef: XposedModule? = null

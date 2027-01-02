@@ -66,6 +66,7 @@ import io.github.libxposed.service.XposedService
 import io.github.marukon.fuckcolorosphotopicker.BuildConfig
 import io.github.marukon.fuckcolorosphotopicker.PickerApp
 import io.github.marukon.fuckcolorosphotopicker.data.ConfigManager
+import io.github.marukon.fuckcolorosphotopicker.data.FilePickerMode
 import io.github.marukon.fuckcolorosphotopicker.data.PickerConfig
 import io.github.marukon.fuckcolorosphotopicker.data.PickerMode
 
@@ -105,12 +106,18 @@ private data class ServiceSnapshot(
     val connected: Boolean = false,
     val apiVersion: Int? = null,
     val frameworkName: String? = null,
-    val scopeReady: Boolean = false
-)
+    val photoScopeReady: Boolean = false,
+    val fileScopeReady: Boolean = false,
+    val systemScopeReady: Boolean = false
+) {
+    val allCoreScopesReady: Boolean
+        get() = photoScopeReady && fileScopeReady
+}
 
 private data class TargetAvailability(
     val googlePhotosReady: Boolean,
-    val aospPickerReady: Boolean
+    val aospPickerReady: Boolean,
+    val documentsUiReady: Boolean
 )
 
 class MainActivity : ComponentActivity() {
@@ -137,7 +144,7 @@ class MainActivity : ComponentActivity() {
                         data?.data != null -> 1
                         else -> 0
                     }
-                    lastTestSummary = if (count > 0) "成功返回 $count 项媒体" else "返回成功但无数据"
+                    lastTestSummary = if (count > 0) "成功返回 $count 项" else "返回成功但无数据"
                 } else {
                     lastTestSummary = "已取消选择"
                 }
@@ -173,9 +180,15 @@ class MainActivity : ComponentActivity() {
                         if (service == null) {
                             Toast.makeText(this, "请先在 LSPosed 中启用模块", Toast.LENGTH_SHORT).show()
                         } else {
+                            val missing = buildList {
+                                if (!serviceSnapshot.photoScopeReady) add(ConfigManager.COLOROS_PHOTOPICKER_PKG)
+                                if (!serviceSnapshot.fileScopeReady) add(ConfigManager.COLOROS_FILEMANAGER_PKG)
+                                if (!serviceSnapshot.systemScopeReady) add("android")
+                            }
+                            if (missing.isEmpty()) return@MainScreen
                             try {
                                 service.requestScope(
-                                    listOf(ConfigManager.COLOROS_PHOTOPICKER_PKG),
+                                    missing,
                                     object : XposedService.OnScopeEventListener {
                                         override fun onScopeRequestApproved(approved: List<String>) {
                                             runOnUiThread {
@@ -209,6 +222,17 @@ class MainActivity : ComponentActivity() {
                             Toast.makeText(this, "启动失败: ${t.message}", Toast.LENGTH_SHORT).show()
                         }
                     },
+                    onTestOpenDocument = {
+                        try {
+                            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = "*/*"
+                            }
+                            testPickerLauncher.launch(intent)
+                        } catch (t: Throwable) {
+                            Toast.makeText(this, "启动失败: ${t.message}", Toast.LENGTH_SHORT).show()
+                        }
+                    },
                     onTestGetContent = {
                         try {
                             val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
@@ -216,6 +240,13 @@ class MainActivity : ComponentActivity() {
                                 addCategory(Intent.CATEGORY_OPENABLE)
                             }
                             testPickerLauncher.launch(intent)
+                        } catch (t: Throwable) {
+                            Toast.makeText(this, "启动失败: ${t.message}", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onTestOpenTree = {
+                        try {
+                            testPickerLauncher.launch(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE))
                         } catch (t: Throwable) {
                             Toast.makeText(this, "启动失败: ${t.message}", Toast.LENGTH_SHORT).show()
                         }
@@ -232,14 +263,14 @@ class MainActivity : ComponentActivity() {
             if (service == null) return ServiceSnapshot()
             val api = runCatching { service.apiVersion }.getOrNull()
             val name = runCatching { service.frameworkName }.getOrNull()
-            val scopeReady = runCatching {
-                ConfigManager.COLOROS_PHOTOPICKER_PKG in service.scope
-            }.getOrDefault(false)
+            val scope = runCatching { service.scope }.getOrDefault(emptyList())
             return ServiceSnapshot(
                 connected = true,
                 apiVersion = api,
                 frameworkName = name,
-                scopeReady = scopeReady
+                photoScopeReady = ConfigManager.COLOROS_PHOTOPICKER_PKG in scope,
+                fileScopeReady = ConfigManager.COLOROS_FILEMANAGER_PKG in scope,
+                systemScopeReady = "android" in scope || "system" in scope
             )
         }
 
@@ -252,9 +283,18 @@ class MainActivity : ComponentActivity() {
             val aospIntent = Intent("android.provider.action.PICK_IMAGES").apply {
                 `package` = ConfigManager.AOSP_MEDIA_MODULE_PKG
             }
+            val docAosp = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                type = "*/*"
+                `package` = ConfigManager.AOSP_DOCUMENTSUI_PKG
+            }
+            val docGoogle = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                type = "*/*"
+                `package` = ConfigManager.GOOGLE_DOCUMENTSUI_PKG
+            }
             return TargetAvailability(
                 googlePhotosReady = googleIntent.resolveActivity(pm) != null,
-                aospPickerReady = aospIntent.resolveActivity(pm) != null
+                aospPickerReady = aospIntent.resolveActivity(pm) != null,
+                documentsUiReady = docAosp.resolveActivity(pm) != null || docGoogle.resolveActivity(pm) != null
             )
         }
 
@@ -293,16 +333,19 @@ private fun MainScreen(
     onRequestScope: () -> Unit,
     onToggleHideIcon: (Boolean) -> Unit,
     onTestPickImages: () -> Unit,
-    onTestGetContent: () -> Unit
+    onTestOpenDocument: () -> Unit,
+    onTestGetContent: () -> Unit,
+    onTestOpenTree: () -> Unit
 ) {
     val active = snapshot.connected || isSelfHooked
+    val fullyReady = snapshot.connected && snapshot.allCoreScopesReady
     val cardContainer = when {
-        snapshot.connected && snapshot.scopeReady -> MaterialTheme.colorScheme.primaryContainer
+        fullyReady -> MaterialTheme.colorScheme.primaryContainer
         active -> MaterialTheme.colorScheme.secondaryContainer
         else -> MaterialTheme.colorScheme.errorContainer
     }
     val cardContent = when {
-        snapshot.connected && snapshot.scopeReady -> MaterialTheme.colorScheme.onPrimaryContainer
+        fullyReady -> MaterialTheme.colorScheme.onPrimaryContainer
         active -> MaterialTheme.colorScheme.onSecondaryContainer
         else -> MaterialTheme.colorScheme.onErrorContainer
     }
@@ -322,7 +365,7 @@ private fun MainScreen(
                             modifier = Modifier.size(22.dp)
                         )
                         Text(
-                            text = "照片选择器重定向",
+                            text = "选择器重定向",
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis
@@ -364,7 +407,7 @@ private fun MainScreen(
                     ) {
                         Icon(
                             imageVector = when {
-                                snapshot.connected && snapshot.scopeReady -> Icons.Rounded.CheckCircle
+                                fullyReady -> Icons.Rounded.CheckCircle
                                 active -> Icons.Rounded.WarningAmber
                                 else -> Icons.Rounded.ErrorOutline
                             },
@@ -373,8 +416,8 @@ private fun MainScreen(
                         )
                         Text(
                             text = when {
-                                snapshot.connected && snapshot.scopeReady -> "模块已就绪"
-                                snapshot.connected -> "待勾选照片选择器作用域"
+                                fullyReady -> "模块已就绪"
+                                snapshot.connected -> "待完善作用域"
                                 isSelfHooked -> "正在连接 LSPosed 服务"
                                 else -> "模块未激活"
                             },
@@ -399,12 +442,16 @@ private fun MainScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         val sub = when {
-                            snapshot.connected && snapshot.scopeReady -> {
+                            fullyReady && snapshot.systemScopeReady -> {
                                 val fw = snapshot.frameworkName?.takeIf { it.isNotBlank() } ?: "LSPosed"
-                                "$fw · 远程配置 · 零后台"
+                                "$fw · 照片/文件/系统框架已就绪"
                             }
-                            snapshot.connected -> "需勾选 com.android.photopicker"
-                            else -> "请在 LSPosed 启用并勾选照片和视频"
+                            fullyReady -> {
+                                val fw = snapshot.frameworkName?.takeIf { it.isNotBlank() } ?: "LSPosed"
+                                "$fw · 照片与文件作用域已就绪"
+                            }
+                            snapshot.connected -> "缺少照片选择器或文件管理作用域"
+                            else -> "请在 LSPosed 中启用并勾选作用域"
                         }
                         Text(
                             text = sub,
@@ -414,7 +461,7 @@ private fun MainScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        if (snapshot.connected && !snapshot.scopeReady) {
+                        if (snapshot.connected && (!snapshot.allCoreScopesReady || !snapshot.systemScopeReady)) {
                             Spacer(modifier = Modifier.width(8.dp))
                             FilledTonalButton(
                                 onClick = onRequestScope,
@@ -432,7 +479,7 @@ private fun MainScreen(
                 }
             }
 
-            SectionTitle("重定向目标")
+            SectionTitle("照片选择器")
 
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -450,62 +497,42 @@ private fun MainScreen(
                             PickerMode.AOSP_PICKER -> availability.aospPickerReady
                             else -> true
                         }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onConfigChange(config.copy(mode = mode.name)) }
-                                .padding(horizontal = 12.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = config.resolvedMode() == mode,
-                                onClick = { onConfigChange(config.copy(mode = mode.name)) }
-                            )
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(start = 6.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        text = mode.label,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
-                                    )
-                                    if (badge != null) {
-                                        StatusPill(
-                                            text = badge,
-                                            containerColor = if (badgePositive) {
-                                                MaterialTheme.colorScheme.secondaryContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.errorContainer
-                                            },
-                                            contentColor = if (badgePositive) {
-                                                MaterialTheme.colorScheme.onSecondaryContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.onErrorContainer
-                                            }
-                                        )
-                                    }
-                                }
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = mode.description,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
+                        RadioOptionRow(
+                            title = mode.label,
+                            subtitle = mode.description,
+                            selected = config.resolvedMode() == mode,
+                            badge = badge,
+                            badgePositive = badgePositive,
+                            onSelect = { onConfigChange(config.copy(mode = mode.name)) }
+                        )
                         if (index < PickerMode.entries.lastIndex) {
+                            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                        }
+                    }
+                }
+            }
+
+            SectionTitle("文件选择器")
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    FilePickerMode.entries.forEachIndexed { index, mode ->
+                        val badge = when (mode) {
+                            FilePickerMode.AOSP_DOCUMENTSUI -> if (availability.documentsUiReady) "可用" else "未检测到"
+                            else -> null
+                        }
+                        RadioOptionRow(
+                            title = mode.label,
+                            subtitle = mode.description,
+                            selected = config.resolvedFileMode() == mode,
+                            badge = badge,
+                            badgePositive = availability.documentsUiReady,
+                            onSelect = { onConfigChange(config.copy(filePickerMode = mode.name)) }
+                        )
+                        if (index < FilePickerMode.entries.lastIndex) {
                             HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
                         }
                     }
@@ -521,7 +548,7 @@ private fun MainScreen(
                 Column(modifier = Modifier.fillMaxWidth()) {
                     SettingSwitchRow(
                         title = "拦截传统内容选择",
-                        subtitle = "仅图片与视频，不影响文档选择",
+                        subtitle = "接管图片与视频 GET_CONTENT 请求",
                         checked = config.interceptLegacyGetContent,
                         onCheckedChange = { checked ->
                             onConfigChange(config.copy(interceptLegacyGetContent = checked))
@@ -534,6 +561,15 @@ private fun MainScreen(
                         checked = config.interceptActionPick,
                         onCheckedChange = { checked ->
                             onConfigChange(config.copy(interceptActionPick = checked))
+                        }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                    SettingSwitchRow(
+                        title = "输出调试日志",
+                        subtitle = "在 LSPosed 日志记录拦截与转发详情",
+                        checked = config.debugLog,
+                        onCheckedChange = { checked ->
+                            onConfigChange(config.copy(debugLog = checked))
                         }
                     )
                 }
@@ -570,22 +606,51 @@ private fun MainScreen(
                         Button(
                             onClick = onTestPickImages,
                             modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
                         ) {
                             Text(
-                                text = "测试照片选择器",
+                                text = "测试照片选择",
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Button(
+                            onClick = onTestOpenDocument,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                text = "测试文件选择",
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onTestGetContent,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                text = "测试内容选择",
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                         OutlinedButton(
-                            onClick = onTestGetContent,
+                            onClick = onTestOpenTree,
                             modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
                         ) {
                             Text(
-                                text = "测试内容选择",
+                                text = "测试目录选择",
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis
@@ -606,6 +671,72 @@ private fun MainScreen(
             }
 
             Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun RadioOptionRow(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    badge: String?,
+    badgePositive: Boolean,
+    onSelect: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onSelect)
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        RadioButton(
+            selected = selected,
+            onClick = onSelect
+        )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = 6.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (badge != null) {
+                    StatusPill(
+                        text = badge,
+                        containerColor = if (badgePositive) {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.errorContainer
+                        },
+                        contentColor = if (badgePositive) {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onErrorContainer
+                        }
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

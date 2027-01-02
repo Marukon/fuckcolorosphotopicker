@@ -7,26 +7,41 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.content.pm.ResolveInfo
 import android.os.Bundle
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
+import io.github.libxposed.api.XposedModuleInterface.SystemServerStartingParam
 import io.github.marukon.fuckcolorosphotopicker.data.ConfigManager
+import io.github.marukon.fuckcolorosphotopicker.data.FilePickerMode
 import io.github.marukon.fuckcolorosphotopicker.data.PickerConfig
 import io.github.marukon.fuckcolorosphotopicker.data.PickerMode
 import java.lang.reflect.Method
+import java.util.concurrent.atomic.AtomicBoolean
 
 class PhotoPickerHookEntry : XposedModule() {
 
     @Volatile
     private var remotePrefs: SharedPreferences? = null
 
+    private val systemServerHooked = AtomicBoolean(false)
+
     override fun onModuleLoaded(param: ModuleLoadedParam) {
         super.onModuleLoaded(param)
         HookLogger.init(this)
         initRemotePrefs()
         HookLogger.i("onModuleLoaded: process=${param.processName}, remotePrefs=${remotePrefs != null}")
+    }
+
+    override fun onSystemServerStarting(param: SystemServerStartingParam) {
+        super.onSystemServerStarting(param)
+        HookLogger.init(this)
+        if (remotePrefs == null) {
+            initRemotePrefs()
+        }
+        hookSystemServerFilePickerPolicy(param.classLoader)
     }
 
     override fun onPackageReady(param: PackageReadyParam) {
@@ -43,8 +58,11 @@ class PhotoPickerHookEntry : XposedModule() {
             ConfigManager.COLOROS_PHOTOPICKER_PKG -> {
                 hookColorOSPhotopicker(param.classLoader)
             }
+            ConfigManager.COLOROS_FILEMANAGER_PKG -> {
+                hookColorOSFileManager(param.classLoader)
+            }
             "android", "system" -> {
-                HookLogger.i("Loaded in ${param.packageName} (no-op)")
+                hookSystemServerFilePickerPolicy(param.classLoader)
             }
             else -> {
                 hookInstrumentationStartActivity(param.packageName)
@@ -96,6 +114,66 @@ class PhotoPickerHookEntry : XposedModule() {
         return null
     }
 
+    /**
+     * Suppresses ColorOS system_server policy that overrides com.android.documentsui with
+     * com.coloros.filemanager/com.oplus.filemanager.picker.PickerActivity.
+     */
+    private fun hookSystemServerFilePickerPolicy(classLoader: ClassLoader) {
+        if (!systemServerHooked.compareAndSet(false, true)) return
+        try {
+            val policyClass = Class.forName(
+                "com.android.server.pm.OplusDefaultAppPolicyManager",
+                false,
+                classLoader
+            )
+            val methods = policyClass.declaredMethods.filter {
+                it.name == "interceptPickerIntent" && it.parameterTypes.any { p -> p == Intent::class.java }
+            }
+            if (methods.isEmpty()) {
+                HookLogger.i("OplusDefaultAppPolicyManager.interceptPickerIntent not found")
+                return
+            }
+            for (method in methods) {
+                method.isAccessible = true
+                hook(method)
+                    .setPriority(XposedInterface.PRIORITY_HIGHEST)
+                    .intercept { chain ->
+                        val result = chain.proceed()
+                        try {
+                            val resolveInfo = result as? ResolveInfo ?: return@intercept result
+                            val pkg = resolveInfo.activityInfo?.packageName
+                            if (pkg != ConfigManager.COLOROS_FILEMANAGER_PKG) {
+                                return@intercept result
+                            }
+                            val intent = chain.args.firstOrNull { it is Intent } as? Intent
+                            val bypass = intent?.getBooleanExtra(IntentRewriter.EXTRA_BYPASS, false) == true
+                            val config = currentConfig()
+                            if (config.debugLog) {
+                                HookLogger.i(
+                                    "[system_server] interceptPickerIntent hit filemanager: " +
+                                        "action=${intent?.action}, type=${intent?.type}, " +
+                                        "fileMode=${config.resolvedFileMode()}, bypass=$bypass"
+                                )
+                            }
+                            if (IntentRewriter.shouldBlockSystemFileManagerHijack(config, bypass)) {
+                                HookLogger.i(
+                                    "[system_server] blocked ColorOS filemanager override -> " +
+                                        "native documentsui (action=${intent?.action})"
+                                )
+                                return@intercept null
+                            }
+                        } catch (t: Throwable) {
+                            HookLogger.e("[system_server] error in interceptPickerIntent hook", t)
+                        }
+                        result
+                    }
+            }
+            HookLogger.i("Hooked OplusDefaultAppPolicyManager.interceptPickerIntent (${methods.size})")
+        } catch (t: Throwable) {
+            HookLogger.i("OplusDefaultAppPolicyManager unavailable: ${t.message}")
+        }
+    }
+
     private fun hookColorOSPhotopicker(classLoader: ClassLoader) {
         try {
             val mainActivityClass = Class.forName(
@@ -115,7 +193,7 @@ class PhotoPickerHookEntry : XposedModule() {
                     val activity = chain.thisObject as Activity
                     val incoming = activity.intent
                     val config = currentConfig()
-                    val target = tryBuildRedirectIntent(
+                    val target = tryBuildPhotoRedirectIntent(
                         incoming = incoming,
                         config = config,
                         pm = activity.packageManager,
@@ -123,27 +201,91 @@ class PhotoPickerHookEntry : XposedModule() {
                     )
 
                     val result = chain.proceed()
-
-                    if (target != null && !activity.isFinishing) {
-                        try {
-                            target.addFlags(Intent.FLAG_ACTIVITY_FORWARD_RESULT)
-                            target.removeFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            activity.startActivity(target)
-                            activity.finish()
-                            suppressTransition(activity)
-                            HookLogger.i(
-                                "[photopicker] forwarded -> component=${target.component}, " +
-                                    "action=${target.action}, type=${target.type}"
-                            )
-                        } catch (t: Throwable) {
-                            HookLogger.e("[photopicker] failed to forward intent", t)
-                        }
-                    }
+                    forwardAndFinish(activity, target, "photopicker")
                     result
                 }
             HookLogger.i("Hooked ${onCreate.declaringClass.name}.onCreate successfully")
         } catch (t: Throwable) {
             HookLogger.e("Failed to hook com.android.photopicker.MainActivity", t)
+        }
+    }
+
+    private fun hookColorOSFileManager(classLoader: ClassLoader) {
+        val primaryClass = try {
+            Class.forName(ConfigManager.COLOROS_FILEMANAGER_PICKER_CLS, false, classLoader)
+        } catch (_: Throwable) {
+            null
+        }
+
+        if (primaryClass != null) {
+            val onCreate = findOnCreateMethod(primaryClass)
+            if (onCreate != null) {
+                try {
+                    hook(onCreate)
+                        .setPriority(XposedInterface.PRIORITY_HIGHEST)
+                        .intercept { chain ->
+                            val activity = chain.thisObject as Activity
+                            val target = tryBuildFileRedirectIntent(
+                                incoming = activity.intent,
+                                config = currentConfig(),
+                                pm = activity.packageManager,
+                                sourceTag = "filemanager"
+                            )
+                            val result = chain.proceed()
+                            forwardAndFinish(activity, target, "filemanager")
+                            result
+                        }
+                    HookLogger.i("Hooked ${onCreate.declaringClass.name}.onCreate successfully")
+                    return
+                } catch (t: Throwable) {
+                    HookLogger.e("Failed to hook PickerActivity, falling back to Activity.onCreate", t)
+                }
+            }
+        }
+
+        try {
+            val onCreate = Activity::class.java.getDeclaredMethod("onCreate", Bundle::class.java).apply {
+                isAccessible = true
+            }
+            hook(onCreate)
+                .setPriority(XposedInterface.PRIORITY_HIGHEST)
+                .intercept { chain ->
+                    val activity = chain.thisObject as Activity
+                    val incoming = activity.intent
+                    val target = if (IntentRewriter.isFilePickerAction(incoming?.action)) {
+                        tryBuildFileRedirectIntent(
+                            incoming = incoming,
+                            config = currentConfig(),
+                            pm = activity.packageManager,
+                            sourceTag = "filemanager:${activity.javaClass.simpleName}"
+                        )
+                    } else {
+                        null
+                    }
+                    val result = chain.proceed()
+                    forwardAndFinish(activity, target, "filemanager")
+                    result
+                }
+            HookLogger.i("Hooked Activity.onCreate fallback inside com.coloros.filemanager")
+        } catch (t: Throwable) {
+            HookLogger.e("Failed to hook com.coloros.filemanager", t)
+        }
+    }
+
+    private fun forwardAndFinish(activity: Activity, target: Intent?, sourceTag: String) {
+        if (target == null || activity.isFinishing) return
+        try {
+            target.addFlags(Intent.FLAG_ACTIVITY_FORWARD_RESULT)
+            target.removeFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            activity.startActivity(target)
+            activity.finish()
+            suppressTransition(activity)
+            HookLogger.i(
+                "[$sourceTag] forwarded -> component=${target.component}, " +
+                    "pkg=${target.`package`}, action=${target.action}, type=${target.type}"
+            )
+        } catch (t: Throwable) {
+            HookLogger.e("[$sourceTag] failed to forward intent", t)
         }
     }
 
@@ -165,7 +307,12 @@ class PhotoPickerHookEntry : XposedModule() {
                                 val intent = args[intentIdx] as Intent
                                 val context = args[contextIdx] as Context
                                 val config = currentConfig()
-                                val target = tryBuildRedirectIntent(
+                                val target = tryBuildPhotoRedirectIntent(
+                                    incoming = intent,
+                                    config = config,
+                                    pm = context.packageManager,
+                                    sourceTag = "app:$packageName"
+                                ) ?: tryBuildFileRedirectIntent(
                                     incoming = intent,
                                     config = config,
                                     pm = context.packageManager,
@@ -209,7 +356,7 @@ class PhotoPickerHookEntry : XposedModule() {
         }
     }
 
-    private fun tryBuildRedirectIntent(
+    private fun tryBuildPhotoRedirectIntent(
         incoming: Intent?,
         config: PickerConfig,
         pm: PackageManager,
@@ -233,30 +380,120 @@ class PhotoPickerHookEntry : XposedModule() {
             IntentRewriter.shouldAllowMultiple(pickMax)
         val localOnly = incoming.getBooleanExtra(Intent.EXTRA_LOCAL_ONLY, false)
 
-        HookLogger.i(
-            "[$sourceTag] incoming: mode=${config.resolvedMode()}, action=$action, " +
-                "type=$mime, extraMimes=${extraMimes?.joinToString()}, " +
-                "component=${incoming.component}, pickMax=$pickMax, allowMultiple=$allowMultiple"
-        )
+        if (config.debugLog) {
+            HookLogger.i(
+                "[$sourceTag] photo incoming: mode=${config.resolvedMode()}, action=$action, " +
+                    "type=$mime, extraMimes=${extraMimes?.joinToString()}, " +
+                    "component=${incoming.component}, pickMax=$pickMax, allowMultiple=$allowMultiple"
+            )
+        }
 
-        if (IntentRewriter.isDiagnosticOnly(config)) return null
+        if (IntentRewriter.isPhotoRedirectDisabled(config)) return null
 
         val mediaSpec = IntentRewriter.resolveMediaSpec(action, mime, extraMimes)
         val candidate = when (config.resolvedMode()) {
-            PickerMode.LOG_ONLY -> null
+            PickerMode.DISABLED -> null
             PickerMode.AOSP_PICKER -> buildAospPickerIntent(incoming, action, mediaSpec, allowMultiple, pm)
             PickerMode.GOOGLE_PHOTOS -> buildGooglePhotosIntent(mediaSpec, allowMultiple, localOnly, pm)
-            PickerMode.ASK_EVERY_TIME -> buildChooserIntent(mediaSpec, allowMultiple, localOnly)
+            PickerMode.ASK_EVERY_TIME -> buildPhotoChooserIntent(mediaSpec, allowMultiple, localOnly)
         }
 
         if (candidate != null && candidate.resolveActivity(pm) == null) {
             HookLogger.i(
-                "[$sourceTag] target unresolvable, fallback to default picker: " +
-                    "component=${candidate.component}, pkg=${candidate.`package`}, action=${candidate.action}"
+                "[$sourceTag] photo target unresolvable, fallback to default: " +
+                    "component=${candidate.component}, pkg=${candidate.`package`}"
             )
             return null
         }
         return candidate
+    }
+
+    private fun tryBuildFileRedirectIntent(
+        incoming: Intent?,
+        config: PickerConfig,
+        pm: PackageManager,
+        sourceTag: String
+    ): Intent? {
+        if (incoming == null) return null
+        val bypass = incoming.getBooleanExtra(IntentRewriter.EXTRA_BYPASS, false)
+        val action = incoming.action
+        val mime = incoming.type
+        val extraMimes = incoming.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)
+        if (!IntentRewriter.shouldInterceptFilePicker(action, config, bypass)) {
+            return null
+        }
+
+        if (config.debugLog) {
+            HookLogger.i(
+                "[$sourceTag] file incoming: fileMode=${config.resolvedFileMode()}, action=$action, " +
+                    "type=$mime, extraMimes=${extraMimes?.joinToString()}, component=${incoming.component}"
+            )
+        }
+
+        // If pure media GET_CONTENT reached filemanager and user prefers photo redirect, honor it.
+        if (action == IntentRewriter.ACTION_GET_CONTENT &&
+            config.interceptLegacyGetContent &&
+            !IntentRewriter.isPhotoRedirectDisabled(config) &&
+            IntentRewriter.isPureMediaRequest(mime, extraMimes)
+        ) {
+            val photoTarget = tryBuildPhotoRedirectIntent(incoming, config, pm, sourceTag)
+            if (photoTarget != null) return photoTarget
+        }
+
+        if (IntentRewriter.isFileRedirectDisabled(config)) return null
+
+        val candidate = when (config.resolvedFileMode()) {
+            FilePickerMode.DISABLED -> null
+            FilePickerMode.AOSP_DOCUMENTSUI -> buildDocumentsUiIntent(incoming, pm)
+            FilePickerMode.ASK_EVERY_TIME -> buildFileChooserIntent(incoming)
+        }
+
+        if (candidate != null && candidate.resolveActivity(pm) == null) {
+            HookLogger.i(
+                "[$sourceTag] file target unresolvable, fallback to default: " +
+                    "component=${candidate.component}, pkg=${candidate.`package`}"
+            )
+            return null
+        }
+        return candidate
+    }
+
+    private fun buildDocumentsUiIntent(incoming: Intent, pm: PackageManager): Intent? {
+        val packages = listOf(
+            ConfigManager.AOSP_DOCUMENTSUI_PKG,
+            ConfigManager.GOOGLE_DOCUMENTSUI_PKG
+        )
+        for (pkg in packages) {
+            val explicit = Intent(incoming).apply {
+                component = ComponentName(pkg, ConfigManager.DOCUMENTSUI_PICK_ACTIVITY_CLS)
+                `package` = pkg
+                putExtra(IntentRewriter.EXTRA_BYPASS, true)
+            }
+            if (explicit.resolveActivity(pm) != null) {
+                return explicit
+            }
+            val byPkg = Intent(incoming).apply {
+                component = null
+                `package` = pkg
+                putExtra(IntentRewriter.EXTRA_BYPASS, true)
+            }
+            if (byPkg.resolveActivity(pm) != null) {
+                return byPkg
+            }
+        }
+        return null
+    }
+
+    private fun buildFileChooserIntent(incoming: Intent): Intent {
+        val inner = Intent(incoming).apply {
+            component = null
+            `package` = null
+            putExtra(IntentRewriter.EXTRA_BYPASS, true)
+        }
+        return Intent(Intent.ACTION_CHOOSER).apply {
+            putExtra(Intent.EXTRA_INTENT, inner)
+            putExtra(Intent.EXTRA_TITLE, "选择文件来源")
+        }
     }
 
     private fun buildAospPickerIntent(
@@ -341,7 +578,7 @@ class PhotoPickerHookEntry : XposedModule() {
         }
     }
 
-    private fun buildChooserIntent(
+    private fun buildPhotoChooserIntent(
         mediaSpec: ResolvedMediaSpec,
         allowMultiple: Boolean,
         localOnly: Boolean

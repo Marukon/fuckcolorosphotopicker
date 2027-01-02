@@ -73,23 +73,23 @@ jobs:
       - name: Collect APK Artifacts
         run: |
           mkdir -p apks/debug apks/release
-          find app/build/outputs/apk/debug -name "*.apk" -exec cp {} apks/debug/FuckColorOSPhotoPicker-debug.apk \;
-          find app/build/outputs/apk/release -name "*.apk" -exec cp {} apks/release/FuckColorOSPhotoPicker-release.apk \;
-          test -s apks/debug/FuckColorOSPhotoPicker-debug.apk
-          test -s apks/release/FuckColorOSPhotoPicker-release.apk
+          find app/build/outputs/apk/debug -name "*.apk" -exec cp {} apks/debug/FuckColorOSPicker-debug.apk \;
+          find app/build/outputs/apk/release -name "*.apk" -exec cp {} apks/release/FuckColorOSPicker-release.apk \;
+          test -s apks/debug/FuckColorOSPicker-debug.apk
+          test -s apks/release/FuckColorOSPicker-release.apk
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: FuckColorOSPhotoPicker-debug
-          path: apks/debug/FuckColorOSPhotoPicker-debug.apk
+          name: FuckColorOSPicker-debug
+          path: apks/debug/FuckColorOSPicker-debug.apk
           retention-days: 7
 
       - name: Upload Release APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: FuckColorOSPhotoPicker-release
-          path: apks/release/FuckColorOSPhotoPicker-release.apk
+          name: FuckColorOSPicker-release
+          path: apks/release/FuckColorOSPicker-release.apk
           retention-days: 7
 
       - name: Clean up Sensitive Files

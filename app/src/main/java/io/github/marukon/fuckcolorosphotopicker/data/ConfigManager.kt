@@ -8,19 +8,34 @@ import kotlinx.serialization.json.Json
 
 enum class PickerMode(val label: String, val description: String) {
     GOOGLE_PHOTOS("Google 相册", "使用 Google 相册挑选本地与云端媒体"),
-    AOSP_PICKER("Android 原生选择器", "使用系统 MediaProvider 原生照片选择器"),
+    AOSP_PICKER("Android 原生照片选择", "使用 MediaProvider 原生照片选择器"),
     ASK_EVERY_TIME("每次弹窗选择", "弹出系统应用列表自由挑选图库"),
-    LOG_ONLY("仅记录日志", "不重定向，仅输出调试日志")
+    DISABLED("保持系统默认", "不重定向，保留系统原照片选择器")
+}
+
+enum class FilePickerMode(val label: String, val description: String) {
+    AOSP_DOCUMENTSUI("Android 原生文件选择", "恢复系统 DocumentsUI 原生文件选择"),
+    ASK_EVERY_TIME("每次弹窗选择", "弹出系统列表自由挑选文件管理器"),
+    DISABLED("保持系统默认", "不重定向，保留 ColorOS 文件选择")
 }
 
 @Serializable
 data class PickerConfig(
     val mode: String = PickerMode.GOOGLE_PHOTOS.name,
+    val filePickerMode: String = FilePickerMode.AOSP_DOCUMENTSUI.name,
     val interceptLegacyGetContent: Boolean = true,
-    val interceptActionPick: Boolean = false
+    val interceptActionPick: Boolean = false,
+    val debugLog: Boolean = false
 ) {
-    fun resolvedMode(): PickerMode =
-        PickerMode.entries.firstOrNull { it.name == mode } ?: PickerMode.GOOGLE_PHOTOS
+    fun resolvedMode(): PickerMode {
+        if (mode == "LOG_ONLY") return PickerMode.DISABLED
+        return PickerMode.entries.firstOrNull { it.name == mode } ?: PickerMode.GOOGLE_PHOTOS
+    }
+
+    fun resolvedFileMode(): FilePickerMode {
+        return FilePickerMode.entries.firstOrNull { it.name == filePickerMode }
+            ?: FilePickerMode.AOSP_DOCUMENTSUI
+    }
 }
 
 object ConfigManager {
@@ -33,9 +48,16 @@ object ConfigManager {
     const val COLOROS_PHOTOPICKER_PKG = "com.android.photopicker"
     const val COLOROS_GALLERY_PKG = "com.coloros.gallery3d"
 
+    const val COLOROS_FILEMANAGER_PKG = "com.coloros.filemanager"
+    const val COLOROS_FILEMANAGER_PICKER_CLS = "com.oplus.filemanager.picker.PickerActivity"
+
     const val AOSP_MEDIA_MODULE_PKG = "com.android.providers.media.module"
     const val AOSP_PICKER_ACTIVITY_CLS = "com.android.providers.media.photopicker.PhotoPickerActivity"
     const val AOSP_GET_CONTENT_ACTIVITY_CLS = "com.android.providers.media.photopicker.PhotoPickerGetContentActivity"
+
+    const val AOSP_DOCUMENTSUI_PKG = "com.android.documentsui"
+    const val GOOGLE_DOCUMENTSUI_PKG = "com.google.android.documentsui"
+    const val DOCUMENTSUI_PICK_ACTIVITY_CLS = "com.android.documentsui.picker.PickActivity"
 
     private const val LOCAL_PREFS_NAME = "picker_config_cache"
 
