@@ -242,6 +242,42 @@ object IntentRewriter {
         return ResolvedMediaSpec(mimeType = "image/*", extraMimeTypes = null)
     }
 
+    internal fun extractAospPickerOptionExtras(
+        containsKey: (String) -> Boolean,
+        getInt: (String, Int) -> Int,
+        getLong: (String, Long) -> Long,
+        getBoolean: (String, Boolean) -> Boolean
+    ): Map<String, Any?> {
+        val result = HashMap<String, Any?>(AOSP_PICKER_OPTION_EXTRA_KEYS.size)
+        for (key in AOSP_PICKER_OPTION_EXTRA_KEYS) {
+            runCatching {
+                if (!containsKey(key)) return@runCatching
+                val value: Any? = when (key) {
+                    EXTRA_PICK_IMAGES_MAX,
+                    EXTRA_PICK_IMAGES_LAUNCH_TAB -> probeTyped(key, 0, 1, getInt)
+                    EXTRA_PICK_IMAGES_ACCENT_COLOR -> probeTyped(key, 0L, 1L, getLong)
+                    EXTRA_PICK_IMAGES_IN_ORDER -> probeTyped(key, false, true, getBoolean)
+                    else -> null
+                }
+                if (value != null) {
+                    result[key] = value
+                }
+            }
+        }
+        return result
+    }
+
+    private inline fun <T> probeTyped(
+        key: String,
+        defaultA: T,
+        defaultB: T,
+        getter: (String, T) -> T
+    ): T? {
+        val first = getter(key, defaultA)
+        val second = getter(key, defaultB)
+        return if (first == second) first else null
+    }
+
     fun buildAospPickerSpec(
         action: String?,
         mediaSpec: ResolvedMediaSpec,

@@ -382,10 +382,14 @@ class PhotoPickerHookEntry : XposedModule() {
         dest.replaceExtras(src.extras ?: Bundle())
     }
 
-    @Suppress("DEPRECATION")
     private fun suppressTransition(activity: Activity) {
         try {
-            activity.overridePendingTransition(0, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                activity.overrideActivityTransition(Activity.OVERRIDE_TRANSITION_CLOSE, 0, 0)
+            } else {
+                @Suppress("DEPRECATION")
+                activity.overridePendingTransition(0, 0)
+            }
         } catch (_: Throwable) {
         }
     }
@@ -532,18 +536,14 @@ class PhotoPickerHookEntry : XposedModule() {
         }
     }
 
-    @Suppress("DEPRECATION")
     private fun extractAospPickerOptionExtras(incoming: Intent): Map<String, Any?> {
         val bundle = runCatching { incoming.extras }.getOrNull() ?: return emptyMap()
-        val result = HashMap<String, Any?>(IntentRewriter.AOSP_PICKER_OPTION_EXTRA_KEYS.size)
-        for (key in IntentRewriter.AOSP_PICKER_OPTION_EXTRA_KEYS) {
-            runCatching {
-                if (bundle.containsKey(key)) {
-                    result[key] = bundle.get(key)
-                }
-            }
-        }
-        return result
+        return IntentRewriter.extractAospPickerOptionExtras(
+            containsKey = bundle::containsKey,
+            getInt = bundle::getInt,
+            getLong = bundle::getLong,
+            getBoolean = bundle::getBoolean
+        )
     }
 
     private fun buildAospPickerIntent(
