@@ -5,6 +5,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -12,6 +13,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -32,13 +34,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Article
 import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -75,21 +80,39 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.github.libxposed.service.XposedService
 import io.github.marukon.fuckcolorosphotopicker.BuildConfig
 import io.github.marukon.fuckcolorosphotopicker.PickerApp
+import io.github.marukon.fuckcolorosphotopicker.R
 import io.github.marukon.fuckcolorosphotopicker.data.ConfigManager
+import io.github.marukon.fuckcolorosphotopicker.data.DiagnosticBundleBuilder
 import io.github.marukon.fuckcolorosphotopicker.data.FilePickerMode
+import io.github.marukon.fuckcolorosphotopicker.data.HookHealthEvaluator
+import io.github.marukon.fuckcolorosphotopicker.data.HookHealthRecord
+import io.github.marukon.fuckcolorosphotopicker.data.HookHealthState
+import io.github.marukon.fuckcolorosphotopicker.data.HookTargetKey
+import io.github.marukon.fuckcolorosphotopicker.data.OverallModuleStatus
 import io.github.marukon.fuckcolorosphotopicker.data.PickerConfig
 import io.github.marukon.fuckcolorosphotopicker.data.PickerMode
+import io.github.marukon.fuckcolorosphotopicker.data.ScopeDiagnosticInfo
+import io.github.marukon.fuckcolorosphotopicker.data.TargetAvailabilityInfo
+import io.github.marukon.fuckcolorosphotopicker.data.TelemetrySnapshot
+import io.github.marukon.fuckcolorosphotopicker.data.TelemetryStore
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
-private enum class HomeTab(val label: String) {
-    PHOTO("照片拦截"),
-    FILE("文件拦截"),
-    SETTINGS("设置")
+private enum class HomeTab(@StringRes val labelRes: Int, @StringRes val titleRes: Int) {
+    PHOTO(R.string.tab_photo, R.string.title_photo),
+    FILE(R.string.tab_file, R.string.title_file),
+    SETTINGS(R.string.tab_settings, R.string.title_settings)
 }
 
 private data class ServiceSnapshot(
@@ -118,8 +141,10 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             var selectedTab by remember { mutableStateOf(HomeTab.PHOTO) }
+            var showLogViewer by remember { mutableStateOf(false) }
             var serviceSnapshot by remember { mutableStateOf(buildSnapshot(PickerApp.getService())) }
             var config by remember { mutableStateOf(ConfigManager.loadFromApp(this)) }
+            var telemetry by remember { mutableStateOf(TelemetryStore.loadSnapshot(this)) }
             var iconHidden by remember { mutableStateOf(isLauncherIconHidden(this)) }
             var photoTestSummary by remember { mutableStateOf<String?>(null) }
             var fileTestSummary by remember { mutableStateOf<String?>(null) }
@@ -127,21 +152,101 @@ class MainActivity : ComponentActivity() {
             var appsLoading by remember { mutableStateOf(true) }
             val availability = remember { probeAvailability(this) }
 
+            val refreshTelemetry = {
+                telemetry = TelemetryStore.loadSnapshot(this@MainActivity)
+            }
+
             LaunchedEffect(Unit) {
                 installedApps = AppListLoader.loadInstalledApps(this@MainActivity)
                 appsLoading = false
             }
 
+            val lifecycleOwner = LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner) {
+                val lifecycleObserver = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) {
+                        serviceSnapshot = buildSnapshot(PickerApp.getService())
+                        refreshTelemetry()
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(lifecycleObserver) }
+            }
+
             val photoTestLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.StartActivityForResult()
             ) { result ->
-                photoTestSummary = formatPickerResult(result.resultCode, result.data)
+                photoTestSummary = formatPickerResult(this@MainActivity, result.resultCode, result.data)
+                refreshTelemetry()
             }
 
             val fileTestLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.StartActivityForResult()
             ) { result ->
-                fileTestSummary = formatPickerResult(result.resultCode, result.data)
+                fileTestSummary = formatPickerResult(this@MainActivity, result.resultCode, result.data)
+                refreshTelemetry()
+            }
+
+            val exportDiagnosticsLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.CreateDocument("application/json")
+            ) { uri: Uri? ->
+                if (uri == null) return@rememberLauncherForActivityResult
+                val freshTelemetry = TelemetryStore.loadSnapshot(this@MainActivity)
+                telemetry = freshTelemetry
+                val bundle = DiagnosticBundleBuilder.build(
+                    device = DiagnosticBundleBuilder.collectDeviceInfo(),
+                    module = DiagnosticBundleBuilder.collectModuleInfo(
+                        lsposedConnected = serviceSnapshot.connected,
+                        isSelfHooked = ConfigManager.isSelfHooked(),
+                        frameworkName = serviceSnapshot.frameworkName,
+                        apiVersion = serviceSnapshot.apiVersion
+                    ),
+                    scopes = ScopeDiagnosticInfo(
+                        photoScopeReady = serviceSnapshot.photoScopeReady,
+                        fileScopeReady = serviceSnapshot.fileScopeReady,
+                        systemScopeReady = serviceSnapshot.systemScopeReady
+                    ),
+                    targetAvailability = TargetAvailabilityInfo(
+                        googlePhotosReady = availability.googlePhotosReady,
+                        aospPickerReady = availability.aospPickerReady,
+                        documentsUiReady = availability.documentsUiReady
+                    ),
+                    config = config,
+                    telemetry = freshTelemetry
+                )
+                val payload = DiagnosticBundleBuilder.formatJson(bundle)
+                val writeResult = runCatching {
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(payload.toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    } ?: error("Unable to open destination stream")
+                }
+                if (writeResult.isSuccess) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        getString(R.string.toast_export_success),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    val reason = writeResult.exceptionOrNull()?.message.orEmpty()
+                    Toast.makeText(
+                        this@MainActivity,
+                        getString(R.string.toast_export_failed, reason),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+
+            val triggerExportDiagnostics = {
+                try {
+                    exportDiagnosticsLauncher.launch(DiagnosticBundleBuilder.suggestedFileName())
+                } catch (t: Throwable) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        getString(R.string.toast_export_failed, t.message.orEmpty()),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
             }
 
             DisposableEffect(Unit) {
@@ -150,102 +255,152 @@ class MainActivity : ComponentActivity() {
                     if (service != null) {
                         config = ConfigManager.loadFromApp(this@MainActivity)
                     }
+                    refreshTelemetry()
                 }
                 PickerApp.addServiceObserver(observer)
                 onDispose { PickerApp.removeServiceObserver(observer) }
             }
 
             PickerTheme {
-                MainScaffold(
-                    selectedTab = selectedTab,
-                    onSelectTab = { selectedTab = it },
-                    snapshot = serviceSnapshot,
-                    isSelfHooked = ConfigManager.isSelfHooked(),
-                    config = config,
-                    availability = availability,
-                    iconHidden = iconHidden,
-                    installedApps = installedApps,
-                    appsLoading = appsLoading,
-                    photoTestSummary = photoTestSummary,
-                    fileTestSummary = fileTestSummary,
-                    onConfigChange = { next, showToast ->
-                        config = next
-                        val synced = ConfigManager.saveFromApp(this, next)
-                        if (showToast || !synced) {
-                            val msg = if (synced) "配置已同步至 RemotePreferences" else "未连接 LSPosed，已暂存本地"
-                            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                    onRequestScopes = { packages ->
-                        val service = PickerApp.getService()
-                        if (service == null) {
-                            Toast.makeText(this, "请先在 LSPosed 中启用模块", Toast.LENGTH_SHORT).show()
-                        } else if (packages.isNotEmpty()) {
-                            try {
-                                service.requestScope(
-                                    packages,
-                                    object : XposedService.OnScopeEventListener {
-                                        override fun onScopeRequestApproved(approved: List<String>) {
-                                            runOnUiThread {
-                                                serviceSnapshot = buildSnapshot(PickerApp.getService())
-                                                Toast.makeText(this@MainActivity, "作用域已更新", Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
-
-                                        override fun onScopeRequestFailed(message: String) {
-                                            runOnUiThread {
-                                                Toast.makeText(this@MainActivity, "请求失败: $message", Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
-                                    }
-                                )
-                            } catch (t: Throwable) {
-                                Toast.makeText(this, "请求作用域失败: ${t.message}", Toast.LENGTH_SHORT).show()
+                if (showLogViewer) {
+                    LogViewerScreen(
+                        logs = telemetry.logs,
+                        onBack = { showLogViewer = false },
+                        onRefresh = refreshTelemetry,
+                        onClear = {
+                            TelemetryStore.clearLogs(this@MainActivity)
+                            refreshTelemetry()
+                            Toast.makeText(
+                                this@MainActivity,
+                                getString(R.string.toast_logs_cleared),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        onExport = triggerExportDiagnostics
+                    )
+                } else {
+                    MainScaffold(
+                        selectedTab = selectedTab,
+                        onSelectTab = { selectedTab = it },
+                        snapshot = serviceSnapshot,
+                        isSelfHooked = ConfigManager.isSelfHooked(),
+                        config = config,
+                        telemetry = telemetry,
+                        availability = availability,
+                        iconHidden = iconHidden,
+                        installedApps = installedApps,
+                        appsLoading = appsLoading,
+                        photoTestSummary = photoTestSummary,
+                        fileTestSummary = fileTestSummary,
+                        onConfigChange = { next, showToast ->
+                            config = next
+                            val synced = ConfigManager.saveFromApp(this, next)
+                            if (showToast || !synced) {
+                                val msg = if (synced) {
+                                    getString(R.string.toast_config_synced)
+                                } else {
+                                    getString(R.string.toast_config_saved_local)
+                                }
+                                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                             }
+                        },
+                        onRequestScopes = { packages ->
+                            val service = PickerApp.getService()
+                            if (service == null) {
+                                Toast.makeText(
+                                    this,
+                                    getString(R.string.toast_enable_module_first),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            } else if (packages.isNotEmpty()) {
+                                try {
+                                    service.requestScope(
+                                        packages,
+                                        object : XposedService.OnScopeEventListener {
+                                            override fun onScopeRequestApproved(approved: List<String>) {
+                                                runOnUiThread {
+                                                    serviceSnapshot = buildSnapshot(PickerApp.getService())
+                                                    Toast.makeText(
+                                                        this@MainActivity,
+                                                        getString(R.string.toast_scope_updated),
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                }
+                                            }
+
+                                            override fun onScopeRequestFailed(message: String) {
+                                                runOnUiThread {
+                                                    Toast.makeText(
+                                                        this@MainActivity,
+                                                        getString(R.string.toast_scope_request_failed, message),
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                }
+                                            }
+                                        }
+                                    )
+                                } catch (t: Throwable) {
+                                    Toast.makeText(
+                                        this,
+                                        getString(R.string.toast_scope_request_failed, t.message.orEmpty()),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                        },
+                        onToggleHideIcon = { hidden ->
+                            setLauncherIconHidden(this, hidden)
+                            iconHidden = hidden
+                            val msg = if (hidden) {
+                                getString(R.string.toast_icon_hidden)
+                            } else {
+                                getString(R.string.toast_icon_restored)
+                            }
+                            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                        },
+                        onRefreshTelemetry = refreshTelemetry,
+                        onOpenLogViewer = {
+                            refreshTelemetry()
+                            showLogViewer = true
+                        },
+                        onExportDiagnostics = triggerExportDiagnostics,
+                        onTestPickImages = {
+                            launchSafe(photoTestLauncher, Intent("android.provider.action.PICK_IMAGES"))
+                        },
+                        onTestGetContentMedia = {
+                            val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                                type = "image/*"
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                            }
+                            launchSafe(photoTestLauncher, intent)
+                        },
+                        onTestOpenDocument = {
+                            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = "*/*"
+                            }
+                            launchSafe(fileTestLauncher, intent)
+                        },
+                        onTestOpenTree = {
+                            launchSafe(fileTestLauncher, Intent(Intent.ACTION_OPEN_DOCUMENT_TREE))
+                        },
+                        onTestCreateDocument = {
+                            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TITLE, "test.txt")
+                            }
+                            launchSafe(fileTestLauncher, intent)
+                        },
+                        onTestGetContentFile = {
+                            val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = "*/*"
+                            }
+                            launchSafe(fileTestLauncher, intent)
                         }
-                    },
-                    onToggleHideIcon = { hidden ->
-                        setLauncherIconHidden(this, hidden)
-                        iconHidden = hidden
-                        val msg = if (hidden) "已隐藏桌面图标" else "已恢复桌面图标"
-                        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-                    },
-                    onTestPickImages = {
-                        launchSafe(photoTestLauncher, Intent("android.provider.action.PICK_IMAGES"))
-                    },
-                    onTestGetContentMedia = {
-                        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
-                            type = "image/*"
-                            addCategory(Intent.CATEGORY_OPENABLE)
-                        }
-                        launchSafe(photoTestLauncher, intent)
-                    },
-                    onTestOpenDocument = {
-                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                            addCategory(Intent.CATEGORY_OPENABLE)
-                            type = "*/*"
-                        }
-                        launchSafe(fileTestLauncher, intent)
-                    },
-                    onTestOpenTree = {
-                        launchSafe(fileTestLauncher, Intent(Intent.ACTION_OPEN_DOCUMENT_TREE))
-                    },
-                    onTestCreateDocument = {
-                        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                            addCategory(Intent.CATEGORY_OPENABLE)
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_TITLE, "test.txt")
-                        }
-                        launchSafe(fileTestLauncher, intent)
-                    },
-                    onTestGetContentFile = {
-                        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
-                            addCategory(Intent.CATEGORY_OPENABLE)
-                            type = "*/*"
-                        }
-                        launchSafe(fileTestLauncher, intent)
-                    }
-                )
+                    )
+                }
             }
         }
     }
@@ -257,22 +412,32 @@ class MainActivity : ComponentActivity() {
         try {
             launcher.launch(intent)
         } catch (t: Throwable) {
-            Toast.makeText(this, "启动失败: ${t.message}", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                this,
+                getString(R.string.toast_launch_failed, t.message.orEmpty()),
+                Toast.LENGTH_SHORT
+            ).show()
         }
     }
 
     companion object {
         private const val LAUNCHER_ALIAS = "io.github.marukon.fuckcolorosphotopicker.ui.LauncherAlias"
 
-        private fun formatPickerResult(resultCode: Int, data: Intent?): String {
-            if (resultCode != Activity.RESULT_OK) return "已取消选择"
+        private fun formatPickerResult(context: Context, resultCode: Int, data: Intent?): String {
+            if (resultCode != Activity.RESULT_OK) {
+                return context.getString(R.string.picker_result_cancelled)
+            }
             val clipCount = data?.clipData?.itemCount ?: 0
             val count = when {
                 clipCount > 0 -> clipCount
                 data?.data != null -> 1
                 else -> 0
             }
-            return if (count > 0) "成功返回 $count 项" else "返回成功但无数据"
+            return if (count > 0) {
+                context.getString(R.string.picker_result_count, count)
+            } else {
+                context.getString(R.string.picker_result_empty)
+            }
         }
 
         private fun buildSnapshot(service: XposedService?): ServiceSnapshot {
@@ -344,6 +509,7 @@ private fun MainScaffold(
     snapshot: ServiceSnapshot,
     isSelfHooked: Boolean,
     config: PickerConfig,
+    telemetry: TelemetrySnapshot,
     availability: TargetAvailability,
     iconHidden: Boolean,
     installedApps: List<InstalledAppItem>,
@@ -353,6 +519,9 @@ private fun MainScaffold(
     onConfigChange: (PickerConfig, Boolean) -> Unit,
     onRequestScopes: (List<String>) -> Unit,
     onToggleHideIcon: (Boolean) -> Unit,
+    onRefreshTelemetry: () -> Unit,
+    onOpenLogViewer: () -> Unit,
+    onExportDiagnostics: () -> Unit,
     onTestPickImages: () -> Unit,
     onTestGetContentMedia: () -> Unit,
     onTestOpenDocument: () -> Unit,
@@ -371,11 +540,7 @@ private fun MainScaffold(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = when (selectedTab) {
-                                HomeTab.PHOTO -> "照片拦截"
-                                HomeTab.FILE -> "文件拦截"
-                                HomeTab.SETTINGS -> "模块设置"
-                            },
+                            text = stringResource(selectedTab.titleRes),
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             softWrap = false,
@@ -383,11 +548,11 @@ private fun MainScaffold(
                         )
                         StatusPill(
                             text = if (snapshot.connected) {
-                                "API ${snapshot.apiVersion ?: 102}"
+                                stringResource(R.string.status_pill_api, snapshot.apiVersion ?: 102)
                             } else if (active) {
-                                "连接中"
+                                stringResource(R.string.status_pill_connecting)
                             } else {
-                                "未激活"
+                                stringResource(R.string.status_pill_inactive)
                             },
                             containerColor = if (snapshot.connected) {
                                 MaterialTheme.colorScheme.secondaryContainer
@@ -407,6 +572,7 @@ private fun MainScaffold(
         bottomBar = {
             NavigationBar {
                 HomeTab.entries.forEach { tab ->
+                    val tabLabel = stringResource(tab.labelRes)
                     NavigationBarItem(
                         selected = selectedTab == tab,
                         onClick = { onSelectTab(tab) },
@@ -417,12 +583,12 @@ private fun MainScaffold(
                                     HomeTab.FILE -> Icons.Rounded.FolderOpen
                                     HomeTab.SETTINGS -> Icons.Rounded.Tune
                                 },
-                                contentDescription = tab.label
+                                contentDescription = tabLabel
                             )
                         },
                         label = {
                             Text(
-                                text = tab.label,
+                                text = tabLabel,
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis
@@ -475,6 +641,7 @@ private fun MainScaffold(
                     snapshot = snapshot,
                     isSelfHooked = isSelfHooked,
                     config = config,
+                    telemetry = telemetry,
                     iconHidden = iconHidden,
                     onConfigChange = onConfigChange,
                     onRequestMissingScopes = {
@@ -485,7 +652,10 @@ private fun MainScaffold(
                         }
                         onRequestScopes(missing)
                     },
-                    onToggleHideIcon = onToggleHideIcon
+                    onToggleHideIcon = onToggleHideIcon,
+                    onRefreshTelemetry = onRefreshTelemetry,
+                    onOpenLogViewer = onOpenLogViewer,
+                    onExportDiagnostics = onExportDiagnostics
                 )
             }
         }
@@ -540,20 +710,24 @@ private fun PhotoInterceptionPage(
             item(key = "photo_scope_banner") {
                 ScopeAlertBanner(
                     connected = snapshot.connected,
-                    title = if (!snapshot.connected) "LSPosed 服务未连接" else "未勾选照片选择器作用域",
-                    subtitle = if (!snapshot.connected) {
-                        "请在 LSPosed 启用模块并勾选照片和视频"
+                    title = if (!snapshot.connected) {
+                        stringResource(R.string.banner_lsposed_disconnected_title)
                     } else {
-                        "需勾选 com.android.photopicker 才能拦截"
+                        stringResource(R.string.banner_photo_scope_missing_title)
                     },
-                    actionLabel = if (snapshot.connected) "添加作用域" else null,
+                    subtitle = if (!snapshot.connected) {
+                        stringResource(R.string.banner_lsposed_disconnected_subtitle)
+                    } else {
+                        stringResource(R.string.banner_photo_scope_missing_subtitle)
+                    },
+                    actionLabel = if (snapshot.connected) stringResource(R.string.action_add_scope) else null,
                     onAction = onRequestPhotoScope
                 )
             }
         }
 
         item(key = "photo_default_title") {
-            SectionTitle("全局默认照片选择器")
+            SectionTitle(stringResource(R.string.section_photo_global_default))
         }
 
         item(key = "photo_default_card") {
@@ -564,8 +738,16 @@ private fun PhotoInterceptionPage(
                 Column(modifier = Modifier.fillMaxWidth()) {
                     PickerMode.entries.forEachIndexed { index, mode ->
                         val badge = when (mode) {
-                            PickerMode.GOOGLE_PHOTOS -> if (availability.googlePhotosReady) "可用" else "未安装"
-                            PickerMode.AOSP_PICKER -> if (availability.aospPickerReady) "可用" else "未检测到"
+                            PickerMode.GOOGLE_PHOTOS -> if (availability.googlePhotosReady) {
+                                stringResource(R.string.badge_available)
+                            } else {
+                                stringResource(R.string.badge_not_installed)
+                            }
+                            PickerMode.AOSP_PICKER -> if (availability.aospPickerReady) {
+                                stringResource(R.string.badge_available)
+                            } else {
+                                stringResource(R.string.badge_not_detected)
+                            }
                             else -> null
                         }
                         val badgePositive = when (mode) {
@@ -574,8 +756,8 @@ private fun PhotoInterceptionPage(
                             else -> true
                         }
                         RadioOptionRow(
-                            title = mode.label,
-                            subtitle = mode.description,
+                            title = stringResource(mode.labelRes),
+                            subtitle = stringResource(mode.descriptionRes),
                             selected = config.resolvedMode() == mode,
                             badge = badge,
                             badgePositive = badgePositive,
@@ -590,7 +772,7 @@ private fun PhotoInterceptionPage(
         }
 
         item(key = "photo_options_title") {
-            SectionTitle("照片拦截选项")
+            SectionTitle(stringResource(R.string.section_photo_options))
         }
 
         item(key = "photo_options_card") {
@@ -600,8 +782,8 @@ private fun PhotoInterceptionPage(
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     SettingSwitchRow(
-                        title = "拦截传统内容选择",
-                        subtitle = "接管图片与视频 GET_CONTENT 请求",
+                        title = stringResource(R.string.option_legacy_get_content_title),
+                        subtitle = stringResource(R.string.option_legacy_get_content_subtitle),
                         checked = config.interceptLegacyGetContent,
                         onCheckedChange = { checked ->
                             onConfigChange(config.copy(interceptLegacyGetContent = checked), false)
@@ -609,8 +791,8 @@ private fun PhotoInterceptionPage(
                     )
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
                     SettingSwitchRow(
-                        title = "拦截旧版图库选择",
-                        subtitle = "接管旧版 ACTION_PICK 选图请求",
+                        title = stringResource(R.string.option_action_pick_title),
+                        subtitle = stringResource(R.string.option_action_pick_subtitle),
                         checked = config.interceptActionPick,
                         onCheckedChange = { checked ->
                             onConfigChange(config.copy(interceptActionPick = checked), false)
@@ -639,7 +821,7 @@ private fun PhotoInterceptionPage(
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
                         ) {
                             Text(
-                                text = "测试照片选择",
+                                text = stringResource(R.string.action_test_pick_images),
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis
@@ -651,7 +833,7 @@ private fun PhotoInterceptionPage(
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
                         ) {
                             Text(
-                                text = "测试图片内容",
+                                text = stringResource(R.string.action_test_get_content_media),
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis
@@ -660,7 +842,7 @@ private fun PhotoInterceptionPage(
                     }
                     if (testSummary != null) {
                         Text(
-                            text = "最近测试：$testSummary",
+                            text = stringResource(R.string.label_last_test, testSummary),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -683,9 +865,9 @@ private fun PhotoInterceptionPage(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    SectionTitle("按应用配置")
+                    SectionTitle(stringResource(R.string.section_per_app_rules))
                     StatusPill(
-                        text = "已设 $configuredCount 个",
+                        text = stringResource(R.string.pill_configured_count, configuredCount),
                         containerColor = if (configuredCount > 0) {
                             MaterialTheme.colorScheme.primaryContainer
                         } else {
@@ -710,7 +892,7 @@ private fun PhotoInterceptionPage(
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = "清空规则",
+                            text = stringResource(R.string.action_clear_rules),
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis
@@ -730,7 +912,7 @@ private fun PhotoInterceptionPage(
                     shape = RoundedCornerShape(14.dp),
                     placeholder = {
                         Text(
-                            text = "搜索应用名或包名",
+                            text = stringResource(R.string.placeholder_search_apps),
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis
@@ -756,7 +938,7 @@ private fun PhotoInterceptionPage(
                         onClick = { onlyConfigured = false },
                         label = {
                             Text(
-                                text = "全部应用",
+                                text = stringResource(R.string.filter_all_apps),
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis
@@ -768,7 +950,7 @@ private fun PhotoInterceptionPage(
                         onClick = { onlyConfigured = true },
                         label = {
                             Text(
-                                text = "仅已配置",
+                                text = stringResource(R.string.filter_configured_only),
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis
@@ -780,7 +962,7 @@ private fun PhotoInterceptionPage(
                         onClick = { showSystemApps = !showSystemApps },
                         label = {
                             Text(
-                                text = "系统应用",
+                                text = stringResource(R.string.filter_system_apps),
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis
@@ -815,7 +997,11 @@ private fun PhotoInterceptionPage(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (onlyConfigured) "暂无单独配置的应用" else "未找到匹配的应用",
+                            text = if (onlyConfigured) {
+                                stringResource(R.string.empty_no_configured_apps)
+                            } else {
+                                stringResource(R.string.empty_no_matching_apps)
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -884,8 +1070,11 @@ private fun PhotoInterceptionPage(
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         RadioOptionRow(
-                            title = "跟随全局默认",
-                            subtitle = "当前默认：${config.resolvedMode().shortLabel}",
+                            title = stringResource(R.string.option_follow_global_default),
+                            subtitle = stringResource(
+                                R.string.subtitle_current_default,
+                                stringResource(config.resolvedMode().shortLabelRes)
+                            ),
                             selected = currentOverride == null,
                             onSelect = {
                                 onConfigChange(config.withAppPhotoMode(targetApp.packageName, null), true)
@@ -895,8 +1084,8 @@ private fun PhotoInterceptionPage(
                         PickerMode.entries.forEach { mode ->
                             HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
                             RadioOptionRow(
-                                title = mode.label,
-                                subtitle = mode.description,
+                                title = stringResource(mode.labelRes),
+                                subtitle = stringResource(mode.descriptionRes),
                                 selected = currentOverride == mode,
                                 onSelect = {
                                     onConfigChange(config.withAppPhotoMode(targetApp.packageName, mode), true)
@@ -988,7 +1177,8 @@ private fun AppRuleRowCard(
             }
 
             StatusPill(
-                text = overrideMode?.shortLabel ?: "跟随默认",
+                text = overrideMode?.let { stringResource(it.shortLabelRes) }
+                    ?: stringResource(R.string.pill_follow_default),
                 containerColor = if (overrideMode != null) {
                     MaterialTheme.colorScheme.primaryContainer
                 } else {
@@ -1048,10 +1238,14 @@ private fun FileInterceptionPage(
                 ) {
                     Text(
                         text = when {
-                            snapshot.connected && snapshot.fileScopeReady && snapshot.systemScopeReady -> "双层文件拦截已就绪"
-                            snapshot.connected && snapshot.fileScopeReady -> "应用层文件拦截已就绪"
-                            snapshot.connected -> "缺少文件拦截作用域"
-                            else -> "LSPosed 服务未连接"
+                            snapshot.connected && snapshot.fileScopeReady && snapshot.systemScopeReady ->
+                                stringResource(R.string.file_status_dual_ready)
+                            snapshot.connected && snapshot.fileScopeReady ->
+                                stringResource(R.string.file_status_app_ready)
+                            snapshot.connected ->
+                                stringResource(R.string.file_status_scope_missing)
+                            else ->
+                                stringResource(R.string.banner_lsposed_disconnected_title)
                         },
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
@@ -1067,7 +1261,7 @@ private fun FileInterceptionPage(
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                         ) {
                             Text(
-                                text = "添加作用域",
+                                text = stringResource(R.string.action_add_scope),
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis
@@ -1081,28 +1275,35 @@ private fun FileInterceptionPage(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     StatusPill(
-                        text = if (snapshot.fileScopeReady) "文件管理：已勾选" else "文件管理：未勾选",
+                        text = if (snapshot.fileScopeReady) {
+                            stringResource(R.string.pill_file_manager_ready)
+                        } else {
+                            stringResource(R.string.pill_file_manager_missing)
+                        },
                         containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
                         contentColor = MaterialTheme.colorScheme.onSurface
                     )
                     StatusPill(
-                        text = if (snapshot.systemScopeReady) "系统框架：已勾选" else "系统框架：未勾选",
+                        text = if (snapshot.systemScopeReady) {
+                            stringResource(R.string.pill_system_framework_ready)
+                        } else {
+                            stringResource(R.string.pill_system_framework_missing)
+                        },
                         containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
                         contentColor = MaterialTheme.colorScheme.onSurface
                     )
                 }
 
                 Text(
-                    text = "应用层免重启生效；勾选系统框架重启后零闪烁恢复原生",
+                    text = stringResource(R.string.file_status_hint),
                     style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    softWrap = false,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
         }
 
-        SectionTitle("文件选择器模式")
+        SectionTitle(stringResource(R.string.section_file_mode))
 
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -1111,12 +1312,16 @@ private fun FileInterceptionPage(
             Column(modifier = Modifier.fillMaxWidth()) {
                 FilePickerMode.entries.forEachIndexed { index, mode ->
                     val badge = when (mode) {
-                        FilePickerMode.AOSP_DOCUMENTSUI -> if (availability.documentsUiReady) "可用" else "未检测到"
+                        FilePickerMode.AOSP_DOCUMENTSUI -> if (availability.documentsUiReady) {
+                            stringResource(R.string.badge_available)
+                        } else {
+                            stringResource(R.string.badge_not_detected)
+                        }
                         else -> null
                     }
                     RadioOptionRow(
-                        title = mode.label,
-                        subtitle = mode.description,
+                        title = stringResource(mode.labelRes),
+                        subtitle = stringResource(mode.descriptionRes),
                         selected = config.resolvedFileMode() == mode,
                         badge = badge,
                         badgePositive = availability.documentsUiReady,
@@ -1129,7 +1334,7 @@ private fun FileInterceptionPage(
             }
         }
 
-        SectionTitle("文件选择测试")
+        SectionTitle(stringResource(R.string.section_file_test))
 
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -1149,7 +1354,7 @@ private fun FileInterceptionPage(
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
                     ) {
                         Text(
-                            text = "测试打开文件",
+                            text = stringResource(R.string.action_test_open_document),
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis
@@ -1161,7 +1366,7 @@ private fun FileInterceptionPage(
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
                     ) {
                         Text(
-                            text = "测试选择目录",
+                            text = stringResource(R.string.action_test_open_tree),
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis
@@ -1178,7 +1383,7 @@ private fun FileInterceptionPage(
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
                     ) {
                         Text(
-                            text = "测试创建文件",
+                            text = stringResource(R.string.action_test_create_document),
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis
@@ -1190,7 +1395,7 @@ private fun FileInterceptionPage(
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
                     ) {
                         Text(
-                            text = "测试通用文档",
+                            text = stringResource(R.string.action_test_get_content_file),
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis
@@ -1199,7 +1404,7 @@ private fun FileInterceptionPage(
                 }
                 if (testSummary != null) {
                     Text(
-                        text = "最近测试：$testSummary",
+                        text = stringResource(R.string.label_last_test, testSummary),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -1219,13 +1424,28 @@ private fun SettingsPage(
     snapshot: ServiceSnapshot,
     isSelfHooked: Boolean,
     config: PickerConfig,
+    telemetry: TelemetrySnapshot,
     iconHidden: Boolean,
     onConfigChange: (PickerConfig, Boolean) -> Unit,
     onRequestMissingScopes: () -> Unit,
-    onToggleHideIcon: (Boolean) -> Unit
+    onToggleHideIcon: (Boolean) -> Unit,
+    onRefreshTelemetry: () -> Unit,
+    onOpenLogViewer: () -> Unit,
+    onExportDiagnostics: () -> Unit
 ) {
-    val active = snapshot.connected || isSelfHooked
     val allScopesReady = snapshot.photoScopeReady && snapshot.fileScopeReady && snapshot.systemScopeReady
+    val evaluatedHealth = remember(snapshot, isSelfHooked, telemetry.healthByTarget) {
+        HookHealthEvaluator.evaluate(
+            connected = snapshot.connected,
+            isSelfHooked = isSelfHooked,
+            photoScopeReady = snapshot.photoScopeReady,
+            fileScopeReady = snapshot.fileScopeReady,
+            systemScopeReady = snapshot.systemScopeReady,
+            healthByTarget = telemetry.healthByTarget
+        )
+    }
+
+    val timeFormatter = remember { SimpleDateFormat("MM-dd HH:mm:ss", Locale.US) }
 
     Column(
         modifier = Modifier
@@ -1238,10 +1458,13 @@ private fun SettingsPage(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(
-                containerColor = when {
-                    snapshot.connected && allScopesReady -> MaterialTheme.colorScheme.primaryContainer
-                    active -> MaterialTheme.colorScheme.secondaryContainer
-                    else -> MaterialTheme.colorScheme.errorContainer
+                containerColor = when (evaluatedHealth.status) {
+                    OverallModuleStatus.HEALTHY -> MaterialTheme.colorScheme.primaryContainer
+                    OverallModuleStatus.HOOK_FAILED, OverallModuleStatus.INACTIVE ->
+                        MaterialTheme.colorScheme.errorContainer
+                    OverallModuleStatus.HOOK_FALLBACK,
+                    OverallModuleStatus.SCOPES_MISSING,
+                    OverallModuleStatus.CONNECTING -> MaterialTheme.colorScheme.secondaryContainer
                 }
             )
         ) {
@@ -1255,20 +1478,25 @@ private fun SettingsPage(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(
-                        imageVector = when {
-                            snapshot.connected && allScopesReady -> Icons.Rounded.CheckCircle
-                            active -> Icons.Rounded.WarningAmber
-                            else -> Icons.Rounded.ErrorOutline
+                        imageVector = when (evaluatedHealth.status) {
+                            OverallModuleStatus.HEALTHY -> Icons.Rounded.CheckCircle
+                            OverallModuleStatus.HOOK_FAILED, OverallModuleStatus.INACTIVE ->
+                                Icons.Rounded.ErrorOutline
+                            OverallModuleStatus.HOOK_FALLBACK,
+                            OverallModuleStatus.SCOPES_MISSING,
+                            OverallModuleStatus.CONNECTING -> Icons.Rounded.WarningAmber
                         },
                         contentDescription = null,
                         modifier = Modifier.size(20.dp)
                     )
                     Text(
-                        text = when {
-                            snapshot.connected && allScopesReady -> "模块运行正常"
-                            snapshot.connected -> "服务已连接，部分作用域未勾选"
-                            isSelfHooked -> "正在连接 LSPosed 服务"
-                            else -> "模块未激活"
+                        text = when (evaluatedHealth.status) {
+                            OverallModuleStatus.HEALTHY -> stringResource(R.string.status_module_healthy)
+                            OverallModuleStatus.HOOK_FAILED -> stringResource(R.string.status_hook_failed)
+                            OverallModuleStatus.HOOK_FALLBACK -> stringResource(R.string.status_hook_fallback)
+                            OverallModuleStatus.SCOPES_MISSING -> stringResource(R.string.status_scopes_missing)
+                            OverallModuleStatus.CONNECTING -> stringResource(R.string.status_connecting)
+                            OverallModuleStatus.INACTIVE -> stringResource(R.string.status_inactive)
                         },
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
@@ -1279,22 +1507,53 @@ private fun SettingsPage(
                     )
                 }
 
+                val issueHooks = evaluatedHealth.failedHooks.ifEmpty { evaluatedHealth.fallbackHooks }
+                if (issueHooks.isNotEmpty()) {
+                    val affectedNames = issueHooks.joinToString(", ") { it.targetKey }
+                    Text(
+                        text = stringResource(R.string.status_hook_issue_summary, affectedNames),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium
+                    )
+                    val firstReason = issueHooks.firstNotNullOfOrNull { it.errorMessage }
+                    if (!firstReason.isNullOrBlank()) {
+                        Text(
+                            text = firstReason,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     StatusPill(
-                        text = if (snapshot.photoScopeReady) "照片：已勾" else "照片：未勾",
+                        text = if (snapshot.photoScopeReady) {
+                            stringResource(R.string.pill_scope_photo_on)
+                        } else {
+                            stringResource(R.string.pill_scope_photo_off)
+                        },
                         containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
                         contentColor = MaterialTheme.colorScheme.onSurface
                     )
                     StatusPill(
-                        text = if (snapshot.fileScopeReady) "文件：已勾" else "文件：未勾",
+                        text = if (snapshot.fileScopeReady) {
+                            stringResource(R.string.pill_scope_file_on)
+                        } else {
+                            stringResource(R.string.pill_scope_file_off)
+                        },
                         containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
                         contentColor = MaterialTheme.colorScheme.onSurface
                     )
                     StatusPill(
-                        text = if (snapshot.systemScopeReady) "系统：已勾" else "系统：未勾",
+                        text = if (snapshot.systemScopeReady) {
+                            stringResource(R.string.pill_scope_system_on)
+                        } else {
+                            stringResource(R.string.pill_scope_system_off)
+                        },
                         containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
                         contentColor = MaterialTheme.colorScheme.onSurface
                     )
@@ -1306,7 +1565,7 @@ private fun SettingsPage(
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                     ) {
                         Text(
-                            text = "一键请求缺失作用域",
+                            text = stringResource(R.string.action_request_missing_scopes),
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis
@@ -1316,7 +1575,101 @@ private fun SettingsPage(
             }
         }
 
-        SectionTitle("常规设置")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            SectionTitle(stringResource(R.string.section_hook_health))
+            TextButton(
+                onClick = onRefreshTelemetry,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Refresh,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = stringResource(R.string.action_refresh),
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp)
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                HookTargetKey.entries.forEachIndexed { index, target ->
+                    val record = telemetry.healthByTarget[target.key]
+                    HookHealthRow(
+                        target = target,
+                        record = record,
+                        timeFormatter = timeFormatter
+                    )
+                    if (index < HookTargetKey.entries.lastIndex) {
+                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                    }
+                }
+            }
+        }
+
+        SectionTitle(stringResource(R.string.section_diagnostics))
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Button(
+                    onClick = onOpenLogViewer,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Article,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.action_open_logs, telemetry.logs.size),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                OutlinedButton(
+                    onClick = onExportDiagnostics,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FileDownload,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.action_export_diagnostics),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        SectionTitle(stringResource(R.string.section_general_settings))
 
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -1324,15 +1677,15 @@ private fun SettingsPage(
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 SettingSwitchRow(
-                    title = "隐藏桌面图标",
-                    subtitle = "隐藏后仍可在 LSPosed 管理器打开",
+                    title = stringResource(R.string.option_hide_icon_title),
+                    subtitle = stringResource(R.string.option_hide_icon_subtitle),
                     checked = iconHidden,
                     onCheckedChange = onToggleHideIcon
                 )
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
                 SettingSwitchRow(
-                    title = "输出调试日志",
-                    subtitle = "在 LSPosed 日志记录调用方与转发详情",
+                    title = stringResource(R.string.option_debug_log_title),
+                    subtitle = stringResource(R.string.option_debug_log_subtitle),
                     checked = config.debugLog,
                     onCheckedChange = { checked ->
                         onConfigChange(config.copy(debugLog = checked), false)
@@ -1341,7 +1694,7 @@ private fun SettingsPage(
             }
         }
 
-        SectionTitle("关于模块")
+        SectionTitle(stringResource(R.string.section_about))
 
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -1351,18 +1704,140 @@ private fun SettingsPage(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                InfoRow("模块名称", "FuckColorOSPicker")
-                InfoRow("版本号", "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
-                InfoRow("包名", BuildConfig.MODULE_PACKAGE_NAME)
-                InfoRow("配置机制", "LibXposed API 102 RemotePreferences")
-                InfoRow("运行模式", "零后台 · 按需触发")
+                InfoRow(stringResource(R.string.about_module_name), stringResource(R.string.app_name))
+                InfoRow(
+                    stringResource(R.string.about_version),
+                    "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
+                )
+                InfoRow(stringResource(R.string.about_package), BuildConfig.MODULE_PACKAGE_NAME)
+                InfoRow(
+                    stringResource(R.string.about_config_mechanism),
+                    "LibXposed API 102 RemotePreferences"
+                )
+                InfoRow(
+                    stringResource(R.string.about_run_mode),
+                    stringResource(R.string.about_run_mode_value)
+                )
                 snapshot.frameworkName?.takeIf { it.isNotBlank() }?.let { fw ->
-                    InfoRow("宿主框架", "$fw (API ${snapshot.apiVersion ?: 102})")
+                    InfoRow(
+                        stringResource(R.string.about_host_framework),
+                        "$fw (API ${snapshot.apiVersion ?: 102})"
+                    )
                 }
             }
         }
 
         Spacer(modifier = Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun HookHealthRow(
+    target: HookTargetKey,
+    record: HookHealthRecord?,
+    timeFormatter: SimpleDateFormat
+) {
+    val labelRes = when (target) {
+        HookTargetKey.PHOTOPICKER -> R.string.hook_target_photopicker
+        HookTargetKey.FILEMANAGER -> R.string.hook_target_filemanager
+        HookTargetKey.SYSTEM_SERVER -> R.string.hook_target_system_server
+    }
+    val state = record?.state ?: HookHealthState.UNKNOWN
+    val stateLabel = when (state) {
+        HookHealthState.BOUND -> stringResource(R.string.hook_state_bound)
+        HookHealthState.FALLBACK -> stringResource(R.string.hook_state_fallback)
+        HookHealthState.FAILED -> stringResource(R.string.hook_state_failed)
+        HookHealthState.UNKNOWN -> stringResource(R.string.hook_state_unknown)
+    }
+    val (pillBg, pillFg) = when (state) {
+        HookHealthState.BOUND ->
+            MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
+        HookHealthState.FALLBACK ->
+            MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+        HookHealthState.FAILED ->
+            MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+        HookHealthState.UNKNOWN ->
+            MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(labelRes),
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = target.key,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            StatusPill(
+                text = stateLabel,
+                containerColor = pillBg,
+                contentColor = pillFg
+            )
+        }
+
+        if (record == null) {
+            Text(
+                text = stringResource(R.string.hook_health_not_reported_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else {
+            if (record.hookTarget.isNotBlank()) {
+                Text(
+                    text = record.hookTarget,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (!record.errorMessage.isNullOrBlank()) {
+                Text(
+                    text = record.errorMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (state == HookHealthState.FAILED) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (record.timestampMs > 0L) {
+                Text(
+                    text = stringResource(
+                        R.string.hook_health_updated_at,
+                        timeFormatter.format(Date(record.timestampMs))
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
     }
 }
 

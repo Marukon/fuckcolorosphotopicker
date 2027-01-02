@@ -1,4 +1,167 @@
 <resources>
     <string name="app_name">FuckColorOSPicker</string>
     <string name="xposed_description">Redirect ColorOS 17 photo and file pickers to Android native pickers, Google Photos, or chooser dialog.</string>
+
+    <!-- Navigation & Top Bar -->
+    <string name="tab_photo">Photos</string>
+    <string name="tab_file">Files</string>
+    <string name="tab_settings">Settings</string>
+    <string name="title_photo">Photo Picker</string>
+    <string name="title_file">File Picker</string>
+    <string name="title_settings">Module Settings</string>
+    <string name="status_pill_api">API %1$d</string>
+    <string name="status_pill_connecting">Connecting</string>
+    <string name="status_pill_inactive">Inactive</string>
+
+    <!-- Photo Picker Modes -->
+    <string name="picker_mode_google_photos_label">Google Photos</string>
+    <string name="picker_mode_google_photos_short">Google Photos</string>
+    <string name="picker_mode_google_photos_desc">Pick local and cloud media using Google Photos</string>
+    <string name="picker_mode_aosp_label">Android Native Photo Picker</string>
+    <string name="picker_mode_aosp_short">Native Picker</string>
+    <string name="picker_mode_aosp_desc">Use the MediaProvider native photo picker</string>
+    <string name="picker_mode_ask_label">Ask Every Time</string>
+    <string name="picker_mode_ask_short">Chooser</string>
+    <string name="picker_mode_ask_desc">Show system chooser to pick any gallery app</string>
+    <string name="picker_mode_disabled_label">Keep System Default</string>
+    <string name="picker_mode_disabled_short">System Default</string>
+    <string name="picker_mode_disabled_desc">Do not redirect; keep the default photo picker</string>
+
+    <!-- File Picker Modes -->
+    <string name="file_mode_aosp_label">Android Native File Picker</string>
+    <string name="file_mode_aosp_short">Native Files</string>
+    <string name="file_mode_aosp_desc">Restore the system DocumentsUI file picker</string>
+    <string name="file_mode_ask_label">Ask Every Time</string>
+    <string name="file_mode_ask_short">Chooser</string>
+    <string name="file_mode_ask_desc">Show system chooser to pick a file manager</string>
+    <string name="file_mode_disabled_label">Keep System Default</string>
+    <string name="file_mode_disabled_short">System Default</string>
+    <string name="file_mode_disabled_desc">Do not redirect; keep ColorOS File Manager</string>
+
+    <!-- Availability Badges -->
+    <string name="badge_available">Available</string>
+    <string name="badge_not_installed">Not installed</string>
+    <string name="badge_not_detected">Not detected</string>
+
+    <!-- Toasts -->
+    <string name="toast_config_synced">Config synced to RemotePreferences</string>
+    <string name="toast_config_saved_local">LSPosed disconnected; saved locally</string>
+    <string name="toast_enable_module_first">Please enable the module in LSPosed first</string>
+    <string name="toast_scope_updated">Scope updated</string>
+    <string name="toast_scope_request_failed">Request failed: %1$s</string>
+    <string name="toast_icon_hidden">Launcher icon hidden</string>
+    <string name="toast_icon_restored">Launcher icon restored</string>
+    <string name="toast_launch_failed">Launch failed: %1$s</string>
+    <string name="toast_logs_cleared">Stored logs cleared</string>
+    <string name="toast_export_success">Diagnostic report exported</string>
+    <string name="toast_export_failed">Export failed: %1$s</string>
+
+    <!-- Picker Test Results -->
+    <string name="picker_result_cancelled">Selection cancelled</string>
+    <string name="picker_result_count">Returned %1$d item(s)</string>
+    <string name="picker_result_empty">Succeeded with no data</string>
+    <string name="label_last_test">Last test: %1$s</string>
+
+    <!-- Photo Interception Page -->
+    <string name="banner_lsposed_disconnected_title">LSPosed service disconnected</string>
+    <string name="banner_lsposed_disconnected_subtitle">Enable this module in LSPosed and select Photo Picker scope</string>
+    <string name="banner_photo_scope_missing_title">Photo picker scope not enabled</string>
+    <string name="banner_photo_scope_missing_subtitle">Enable com.android.photopicker in LSPosed to intercept</string>
+    <string name="action_add_scope">Add Scope</string>
+    <string name="section_photo_global_default">Global Default Photo Picker</string>
+    <string name="section_photo_options">Photo Interception Options</string>
+    <string name="option_legacy_get_content_title">Intercept Legacy Content Picker</string>
+    <string name="option_legacy_get_content_subtitle">Redirect image and video GET_CONTENT requests</string>
+    <string name="option_action_pick_title">Intercept Legacy Gallery Pick</string>
+    <string name="option_action_pick_subtitle">Redirect legacy ACTION_PICK media requests</string>
+    <string name="action_test_pick_images">Test Photo Picker</string>
+    <string name="action_test_get_content_media">Test Image Content</string>
+    <string name="section_per_app_rules">Per-App Rules</string>
+    <string name="pill_configured_count">%1$d set</string>
+    <string name="action_clear_rules">Clear Rules</string>
+    <string name="placeholder_search_apps">Search app name or package</string>
+    <string name="filter_all_apps">All Apps</string>
+    <string name="filter_configured_only">Configured</string>
+    <string name="filter_system_apps">System Apps</string>
+    <string name="empty_no_configured_apps">No apps have custom rules yet</string>
+    <string name="empty_no_matching_apps">No matching apps found</string>
+    <string name="option_follow_global_default">Follow Global Default</string>
+    <string name="subtitle_current_default">Current default: %1$s</string>
+    <string name="pill_follow_default">Default</string>
+
+    <!-- File Interception Page -->
+    <string name="file_status_dual_ready">Dual-layer file interception ready</string>
+    <string name="file_status_app_ready">App-layer file interception ready</string>
+    <string name="file_status_scope_missing">Missing file interception scopes</string>
+    <string name="pill_file_manager_ready">File Manager: Enabled</string>
+    <string name="pill_file_manager_missing">File Manager: Missing</string>
+    <string name="pill_system_framework_ready">System Framework: Enabled</string>
+    <string name="pill_system_framework_missing">System Framework: Missing</string>
+    <string name="file_status_hint">App-layer takes effect immediately; enable System Framework and reboot for flicker-free native picker</string>
+    <string name="section_file_mode">File Picker Mode</string>
+    <string name="section_file_test">File Picker Tests</string>
+    <string name="action_test_open_document">Open Document</string>
+    <string name="action_test_open_tree">Select Folder</string>
+    <string name="action_test_create_document">Create Document</string>
+    <string name="action_test_get_content_file">Get Any File</string>
+
+    <!-- Settings & Health Page -->
+    <string name="status_module_healthy">Module running normally</string>
+    <string name="status_hook_failed">Hook failure detected</string>
+    <string name="status_hook_fallback">Hook running in fallback mode</string>
+    <string name="status_scopes_missing">Connected; some scopes not enabled</string>
+    <string name="status_connecting">Connecting to LSPosed service</string>
+    <string name="status_inactive">Module not active</string>
+    <string name="status_hook_issue_summary">Affected: %1$s</string>
+    <string name="pill_scope_photo_on">Photo: On</string>
+    <string name="pill_scope_photo_off">Photo: Off</string>
+    <string name="pill_scope_file_on">File: On</string>
+    <string name="pill_scope_file_off">File: Off</string>
+    <string name="pill_scope_system_on">System: On</string>
+    <string name="pill_scope_system_off">System: Off</string>
+    <string name="action_request_missing_scopes">Request Missing Scopes</string>
+
+    <string name="section_hook_health">Runtime Hook Health</string>
+    <string name="hook_target_photopicker">Photo Picker</string>
+    <string name="hook_target_filemanager">File Manager</string>
+    <string name="hook_target_system_server">System Framework</string>
+    <string name="hook_state_bound">Bound</string>
+    <string name="hook_state_fallback">Fallback</string>
+    <string name="hook_state_failed">Failed</string>
+    <string name="hook_state_unknown">Not reported</string>
+    <string name="hook_health_not_reported_hint">No runtime report yet (trigger target or restart process)</string>
+    <string name="hook_health_updated_at">Updated %1$s</string>
+
+    <string name="section_diagnostics">Diagnostics &amp; Logs</string>
+    <string name="action_open_logs">View Logs (%1$d)</string>
+    <string name="action_export_diagnostics">Export Report</string>
+    <string name="action_refresh">Refresh</string>
+
+    <string name="section_general_settings">General Settings</string>
+    <string name="option_hide_icon_title">Hide Launcher Icon</string>
+    <string name="option_hide_icon_subtitle">Can still be opened from LSPosed Manager</string>
+    <string name="option_debug_log_title">Verbose Debug Logging</string>
+    <string name="option_debug_log_subtitle">Record caller details and forwarding decisions in logs</string>
+
+    <string name="section_about">About Module</string>
+    <string name="about_module_name">Module Name</string>
+    <string name="about_version">Version</string>
+    <string name="about_package">Package</string>
+    <string name="about_config_mechanism">Config Storage</string>
+    <string name="about_run_mode">Runtime Mode</string>
+    <string name="about_run_mode_value">Zero-background · On-demand</string>
+    <string name="about_host_framework">Host Framework</string>
+
+    <!-- Log Viewer -->
+    <string name="log_viewer_title">Module Logs</string>
+    <string name="log_viewer_back">Back</string>
+    <string name="log_viewer_clear">Clear</string>
+    <string name="log_viewer_export">Export</string>
+    <string name="log_filter_all">All</string>
+    <string name="log_filter_error">Error</string>
+    <string name="log_filter_warn">Warn</string>
+    <string name="log_filter_info">Info</string>
+    <string name="log_filter_source_all">All Sources</string>
+    <string name="log_viewer_empty">No log entries match the current filters</string>
+    <string name="log_viewer_count">%1$d / %2$d entries</string>
 </resources>
